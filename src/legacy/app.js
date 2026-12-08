@@ -1,7 +1,14 @@
 const STORAGE_KEY = 'tribune-demo-v1';
+const MIN_MATCH_POST_LENGTH = 40;
+const POSTS_PER_MATCH_PACK = 3;
 const EMPTY_STATE = {
   points: 0,
-  packs: 1,
+  packs: 0,
+  dailyPacks: 0,
+  dailyPackDate: '',
+  matchPostProgress: {},
+  matchPackAwards: {},
+  matchPacks: [],
   postsSincePack: 0,
   cards: [],
   posts: [],
@@ -24,6 +31,8 @@ const matchCatalog = new Map();
 const matchDetailsCache = new Map();
 const composerDateCache = new Map();
 const competitionStandingsCache = new Map();
+let collectionTeams = [];
+const collectionRosterRequests = new Set();
 
 let state = loadState();
 let activePage = 'feed';
@@ -38,7 +47,11 @@ let activeCompetitionView = 'calendar';
 let feedTab = 'for-you';
 let showMostLiked = false;
 let activeCardFilter = 'all';
+let activeClubFilter = 'all';
 let revealedCards = [];
+let revealCount = 0;
+let currentPackType = 'daily';
+let currentMatchPackId = '';
 let selectedRoster = [];
 let selectedMatchMentions = [];
 let activeMentionRange = null;
@@ -52,6 +65,7 @@ let playerDetailsRequestId = 0;
 let matchesRequestId = 0;
 let competitionStandingsRequestId = 0;
 let competitionTeamsRequestId = 0;
+let collectionTeamsRequestId = 0;
 let toastTimer;
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -60,7 +74,25 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 function loadState() {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (stored && typeof stored === 'object') return { ...EMPTY_STATE, ...stored };
+    if (stored && typeof stored === 'object') {
+      const savedState = { ...EMPTY_STATE, ...stored };
+      if (!Array.isArray(stored.matchPacks)) savedState.matchPacks = [];
+      if (!stored.matchPostProgress) {
+        savedState.matchPostProgress = (stored.posts || []).reduce((progress, post) => {
+          if (!post.matchId || String(post.text || '').trim().length < MIN_MATCH_POST_LENGTH) return progress;
+          progress[post.matchId] ||= { count: 0 };
+          progress[post.matchId].count += 1;
+          return progress;
+        }, {});
+      }
+      if (!stored.matchPackAwards) savedState.matchPackAwards = {};
+      if (!Number.isFinite(stored.dailyPacks)) {
+        savedState.dailyPacks = Math.max(0, Math.floor(Number(stored.packs) || 0));
+        savedState.dailyPackDate = savedState.dailyPacks ? window.TribuneSports.localDateString() : '';
+      }
+      savedState.packs = 0;
+      return savedState;
+    }
   } catch (error) {
     console.info('Session locale indisponible, utilisation de la démo en mémoire.');
   }
@@ -73,6 +105,58 @@ function saveState() {
   } catch (error) {
     showToast('La sauvegarde locale est indisponible dans ce navigateur.');
   }
+}
+
+function grantDailyPackIfDue() {
+  const today = window.TribuneSports.localDateString();
+  if (state.dailyPackDate === today) return;
+  state.dailyPacks += 1;
+  state.dailyPackDate = today;
+  saveState();
+}
+
+function matchSnapshot(match) {
+  return {
+    id: match.id,
+    eventId: match.eventId,
+    competitionId: match.competitionId,
+    competitionLabel: match.competitionLabel,
+    competition: match.competition,
+    short: match.short,
+    date: match.date,
+    home: match.home,
+    away: match.away,
+    homeTeam: match.homeTeam,
+    awayTeam: match.awayTeam,
+    status: match.status
+  };
+}
+
+function unlockFinishedMatchPacks(match) {
+  const progress = state.matchPostProgress[match.id];
+  if (!progress || match.status !== 'finished') return 0;
+  const earnedPacks = Math.floor(progress.count / POSTS_PER_MATCH_PACK);
+  let awardedPacks = state.matchPackAwards[match.id] || 0;
+  let unlocked = 0;
+  while (awardedPacks < earnedPacks) {
+    awardedPacks += 1;
+    state.matchPacks.push({ id: `${match.id}:${awardedPacks}`, matchId: match.id, match: matchSnapshot(match) });
+    unlocked += 1;
+  }
+  state.matchPackAwards[match.id] = awardedPacks;
+  return unlocked;
+}
+
+function unlockCompletedMatchPacks() {
+  const knownMatches = [...matches, ...matchCatalog.values(), ...Array.from(composerDateCache.values()).flat()];
+  const uniqueMatches = new Map(knownMatches.map((match) => [match.id, match]));
+  Object.entries(state.matchPostProgress).forEach(([matchId, progress]) => {
+    const match = uniqueMatches.get(matchId) || progress.match;
+    if (match) uniqueMatches.set(matchId, match);
+  });
+  const unlocked = [...uniqueMatches.values()].reduce((total, match) => total + unlockFinishedMatchPacks(match), 0);
+  if (unlocked) saveState();
+  return unlocked;
 }
 
 function escapeHtml(value = '') {
@@ -200,6 +284,10 @@ function playerCardMarkup(card, index = 0) {
     || /ligue des champions|champions league/i.test(matchLabel);
   const competitionClass = isChampionsLeague ? 'player-card--champions-league' : 'player-card--league';
   const awardClass = isMvp ? 'player-card--man-of-the-match' : '';
+  const lockedClass = card.isLocked ? 'is-locked' : '';
+  const interactionAttributes = card.isLocked
+    ? 'aria-disabled="true"'
+    : `data-player-details="${escapeHtml(player.id || card.playerId || '')}" role="button" tabindex="0"`;
   const rarityLabel = isMvp ? 'MVP' : card.editionLabel || { common: 'COMMUNE', legendary: 'HOMME DU MATCH', special: 'SPÉCIALE', rare: 'RARE', fan: 'FAN' }[card.rarity] || 'FAN';
   const competitionName = card.competitionName || window.TribuneSports.competitions.find((competition) => competition.id === competitionId)?.name || '';
   const matchTeams = matchLabel.split(/\s+[–—]\s+/);
@@ -209,7 +297,7 @@ function playerCardMarkup(card, index = 0) {
     : card.awardSource || card.matchLabel || 'Effectif';
   const cardTooltip = [card.matchLabel, card.matchDate, card.awardSource].filter(Boolean).join(' · ');
   const jersey = player.jersey ? `#${player.jersey}` : '—';
-  return `<article class="player-card ${rarityClass} ${competitionClass} ${awardClass}" data-player-details="${escapeHtml(player.id || card.playerId || '')}" role="button" tabindex="0" style="animation-delay:${index * 55}ms" aria-label="Voir les cartes de ${escapeHtml(player.name)} · ${rarityLabel}">
+  return `<article class="player-card ${rarityClass} ${competitionClass} ${awardClass} ${lockedClass}" ${interactionAttributes} style="animation-delay:${index * 55}ms" aria-label="${card.isLocked ? `Carte ${rarityLabel} de ${escapeHtml(player.name)} · à obtenir` : `Voir les cartes de ${escapeHtml(player.name)} · ${rarityLabel}`} ">
     <div class="player-card-art">
       <div class="card-art-top"><div><span class="player-rating">${escapeHtml(jersey)}</span><span class="player-position">${escapeHtml(player.position)}${player.country ? ` · ${escapeHtml(player.country)}` : ''}</span></div><span class="card-rarity">${rarityLabel}</span></div>
       <span class="player-silhouette" aria-hidden="true"></span>
@@ -762,6 +850,7 @@ async function loadMatchesForDate(date = window.TribuneSports.localDateString())
     composerDateCache.set(date, result.matches);
     matches.splice(0, matches.length, ...result.matches);
     matches.forEach((match) => matchCatalog.set(match.id, match));
+    unlockCompletedMatchPacks();
     seedMatchPosts();
     renderCompetitionLogos();
     renderMatchOptions();
@@ -915,8 +1004,12 @@ async function openPlayerDetails(playerId) {
   })).values()];
   const specialCards = awards.map((award) => {
     const isMvp = isMvpRecord(award);
+    const isOwned = state.cards.some((card) => String(card.playerId) === String(player.id)
+      && String(card.matchLabel || '') === String(award.matchLabel || '')
+      && isMvpRecord(card) === isMvp);
     return {
       player,
+      isLocked: !isOwned,
       rarity: isMvp ? 'legendary' : award.rarity || 'special',
       isMvp,
       matchLabel: award.matchLabel,
@@ -931,8 +1024,27 @@ async function openPlayerDetails(playerId) {
 
   const renderVersions = (hasChampionsLeague, status = '') => {
     if (requestId !== playerDetailsRequestId) return;
-    const championshipCard = { player, rarity: 'common', editionLabel: 'CHAMPIONNAT', matchLabel: 'Carte de championnat', matchDate: '—', matchShort: 'BASE' };
-    const championsLeagueCard = { player, rarity: 'common', editionLabel: 'LDC', competitionId: 'uefa.champions', matchLabel: 'Ligue des champions', matchDate: '—', matchShort: 'UCL' };
+    const championshipCard = {
+      player,
+      isLocked: !state.cards.some((card) => String(card.playerId) === playerIdValue
+        && String(card.competitionId || '') === String(player.competitionId || '')
+        && !isMvpRecord(card)),
+      rarity: 'common',
+      editionLabel: 'CHAMPIONNAT',
+      matchLabel: 'Carte de championnat',
+      matchDate: '—',
+      matchShort: 'BASE'
+    };
+    const championsLeagueCard = {
+      player,
+      isLocked: !state.cards.some((card) => String(card.playerId) === playerIdValue && String(card.competitionId || '') === 'uefa.champions'),
+      rarity: 'common',
+      editionLabel: 'LDC',
+      competitionId: 'uefa.champions',
+      matchLabel: 'Ligue des champions',
+      matchDate: '—',
+      matchShort: 'UCL'
+    };
     const cards = [championshipCard, ...(hasChampionsLeague ? [championsLeagueCard] : []), ...specialCards];
     const portrait = player.photo ? `<img src="${escapeHtml(player.photo)}" alt="Portrait de ${escapeHtml(player.name)}" onerror="this.hidden=true">` : `<span>${escapeHtml(player.jersey || player.name.slice(0, 1))}</span>`;
     detailContent.dataset.playerId = playerIdValue;
@@ -970,9 +1082,53 @@ async function openPlayerDetails(playerId) {
   }
 }
 
+async function loadDailyPackPlayerPool() {
+  const teamResults = await Promise.allSettled(window.TribuneSports.competitions.map(async (competition) => {
+    let teams = teamCache.get(competition.id);
+    if (!teams) {
+      teams = await window.TribuneSports.fetchTeams(competition.id);
+      teamCache.set(competition.id, teams);
+    }
+    return teams.map((team) => ({ ...team, competitionName: competition.name, short: competition.short }));
+  }));
+  const teams = teamResults.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+  const teamsByCompetition = new Map();
+  teams.forEach((team) => {
+    if (!teamsByCompetition.has(team.competitionId)) teamsByCompetition.set(team.competitionId, []);
+    teamsByCompetition.get(team.competitionId).push(team);
+  });
+  const selectedTeams = [...teamsByCompetition.values()].map((competitionTeams) => competitionTeams[Math.floor(Math.random() * competitionTeams.length)]);
+  const remainingTeams = teams.filter((team) => !selectedTeams.includes(team)).sort(() => Math.random() - 0.5);
+  selectedTeams.push(...remainingTeams.slice(0, Math.max(0, 8 - selectedTeams.length)));
+  const rosterResults = await Promise.allSettled(selectedTeams.map(async (team) => {
+    const cacheKey = `${team.competitionId}:${team.id}`;
+    let roster = rosterCache.get(cacheKey);
+    if (!roster) {
+      roster = await window.TribuneSports.fetchRoster(team.competitionId, team);
+      rosterCache.set(cacheKey, roster);
+    }
+    return roster.map((player) => ({ ...player, competitionName: team.competitionName, short: team.short }));
+  }));
+  const players = rosterResults.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+  const uniquePlayers = [...new Map(players.map((player) => [String(player.id), player])).values()];
+  if (uniquePlayers.length < 5) throw new Error('Les effectifs ne sont pas disponibles pour créer le pack du jour. Réessaie plus tard.');
+  const dailyPlayers = uniquePlayers.map((player) => ({
+    ...player,
+    rarity: 'fan',
+    isMvp: false,
+    matchLabel: player.competitionName,
+    matchDate: '—',
+    matchShort: player.short,
+    awardSource: 'Pack quotidien'
+  }));
+  playerPool.splice(0, playerPool.length, ...dailyPlayers);
+  playerPool.forEach(registerPlayer);
+}
+
 async function loadPackPlayerPool() {
-  const match = getMatch(selectedPackMatchId);
-  if (!match || !state.followedMatches.includes(selectedPackMatchId)) throw new Error('Suis d’abord un match pour créer un pack associé.');
+  const pack = state.matchPacks.find((entry) => entry.id === currentMatchPackId);
+  const match = getMatch(selectedPackMatchId) || pack?.match;
+  if (!match || !pack) throw new Error('Ce pack de match n’est plus disponible.');
   currentPackMatch = match;
   let details = matchDetailsCache.get(match.id);
   if (!details) {
@@ -1006,11 +1162,11 @@ async function loadPackPlayerPool() {
       rarity,
       isMvp: Boolean(awarded),
       matchLabel: `${match.home} – ${match.away}`,
-      matchDate: window.TribuneSports.formatDate(match.date.slice(0, 10), { day: 'numeric', month: 'short' }),
-      matchShort: match.short,
+      matchDate: window.TribuneSports.formatDate(match.date.slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' }),
+      matchShort: awarded ? 'MVP' : match.short,
       opponent: awarded ? currentPackAward.opponent || opponent : '',
       competitionId: match.competitionId,
-      competitionName: window.TribuneSports.competitions.find((competition) => competition.id === match.competitionId)?.name || '',
+      competitionName: match.competitionLabel || match.competition,
       awardSource: awarded ? currentPackAward.source : ''
     };
   }));
@@ -1019,39 +1175,142 @@ async function loadPackPlayerPool() {
   if (playerPool.length < 5) throw new Error('Les effectifs de cette rencontre ne sont pas disponibles.');
 }
 
+async function loadCollectionClubs() {
+  if (collectionTeamsRequestId && collectionTeams.length) return;
+  const requestId = ++collectionTeamsRequestId;
+  const results = await Promise.allSettled(window.TribuneSports.competitions.map(async (competition) => {
+    let teams = teamCache.get(competition.id);
+    if (!teams) {
+      teams = await window.TribuneSports.fetchTeams(competition.id);
+      teamCache.set(competition.id, teams);
+    }
+    return teams.map((team) => ({ ...team, competitionName: competition.name, short: competition.short }));
+  }));
+  if (requestId !== collectionTeamsRequestId) return;
+  collectionTeams = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+  renderCards();
+}
+
+async function loadCollectionClubRoster(teamKey) {
+  const [competitionId, teamId] = teamKey.split(':');
+  const team = collectionTeams.find((item) => item.competitionId === competitionId && String(item.id) === teamId);
+  if (!team) return;
+  const cacheKey = `${competitionId}:${team.id}`;
+  if (collectionRosterRequests.has(cacheKey)) return;
+  collectionRosterRequests.add(cacheKey);
+  try {
+    let roster = rosterCache.get(cacheKey);
+    if (!roster) {
+      roster = await window.TribuneSports.fetchRoster(competitionId, team);
+      rosterCache.set(cacheKey, roster);
+    }
+    roster.forEach(registerPlayer);
+    renderCards();
+  } catch (error) {
+    $('#collection-status').textContent = 'Effectif indisponible pour le moment.';
+  } finally {
+    collectionRosterRequests.delete(cacheKey);
+  }
+}
+
 function renderCards() {
+  grantDailyPackIfDue();
   const query = ($('#global-search')?.value || '').trim().toLocaleLowerCase('fr');
+  const clubSelect = $('#collection-club');
+  const previousClub = activeClubFilter;
+  if (clubSelect) {
+    const knownClubs = [...new Map(collectionTeams.map((team) => [`${team.competitionId}:${team.id}`, team])).values()];
+    clubSelect.innerHTML = `<option value="all">Tous les clubs</option>${knownClubs.map((team) => `<option value="${escapeHtml(`${team.competitionId}:${team.id}`)}">${escapeHtml(team.name)} · ${escapeHtml(team.competitionName)}</option>`).join('')}`;
+    activeClubFilter = [...clubSelect.options].some((option) => option.value === previousClub) ? previousClub : 'all';
+    clubSelect.value = activeClubFilter;
+  }
+
   let cards = [...state.cards];
+  if (activeClubFilter !== 'all') {
+    const [competitionId, teamId] = activeClubFilter.split(':');
+    const team = collectionTeams.find((item) => item.competitionId === competitionId && String(item.id) === teamId);
+    const cacheKey = `${competitionId}:${teamId}`;
+    const knownPlayers = [...playerCatalog.values()].filter((player) => player.competitionId === competitionId && String(player.teamId) === teamId);
+    const roster = rosterCache.get(cacheKey) || knownPlayers;
+    const isChampionsLeague = competitionId === 'uefa.champions';
+    cards = roster.flatMap((player) => {
+      const ownedCards = state.cards.filter((card) => String(card.playerId) === String(player.id));
+      const baseCards = ownedCards.filter((card) => String(card.competitionId || player.competitionId) === competitionId && !isMvpRecord(card));
+      const otherVersions = ownedCards.filter((card) => isMvpRecord(card) || (card.competitionId === 'uefa.champions' && !baseCards.includes(card)));
+      const missingBase = {
+        playerId: player.id,
+        player,
+        rarity: 'common',
+        isLocked: true,
+        editionLabel: isChampionsLeague ? 'LDC' : 'CHAMPIONNAT',
+        matchShort: isChampionsLeague ? 'UCL' : 'BASE',
+        matchDate: '—',
+        matchLabel: team?.competitionName || 'Carte de championnat',
+        competitionId,
+        competitionName: team?.competitionName
+      };
+      return [...(baseCards.length ? baseCards : [missingBase]), ...otherVersions];
+    });
+    $('#collection-status').textContent = roster.length
+      ? `${roster.length} joueurs · ${cards.filter((card) => !card.isLocked).length} cartes obtenues`
+      : 'Chargement de l’effectif du club…';
+  } else {
+    $('#collection-status').textContent = `${state.cards.length} cartes obtenues dans ta collection.`;
+  }
   if (activeCardFilter === 'rare') cards = cards.filter((card) => ['rare', 'special', 'legendary'].includes(card.rarity));
   if (query) cards = cards.filter((card) => `${cardDetails(card).name} ${cardDetails(card).club}`.toLocaleLowerCase('fr').includes(query));
   $('#cards-grid').innerHTML = cards.map(playerCardMarkup).join('');
   $('#cards-empty').classList.toggle('hidden', cards.length > 0);
-  $('.collection-total').textContent = `· ${state.cards.length}`;
+  $('.collection-total').textContent = `· ${activeClubFilter === 'all' ? state.cards.length : cards.length}`;
   $('.collection-count').textContent = state.cards.length;
   $('#points-total').textContent = state.points;
   $('#profile-points').textContent = state.points;
   $('#profile-cards').textContent = state.cards.length;
-  const progress = Math.min(100, (state.postsSincePack / 3) * 100);
-  $('#pack-progress-fill').style.width = `${progress}%`;
-  $('#pack-progress-copy').textContent = `${state.postsSincePack} / 3 publications`;
-  $('#pack-count').textContent = `${state.packs} disponible${state.packs > 1 ? 's' : ''}`;
+  if (activePage === 'cards' && !collectionTeamsRequestId) loadCollectionClubs();
+  if ($('#collection-club') && activePage === 'cards' && activeClubFilter !== 'all' && !rosterCache.has(activeClubFilter)) {
+    loadCollectionClubRoster(activeClubFilter);
+  }
   renderPackMatchOptions();
 }
 
 function renderPackMatchOptions() {
+  unlockCompletedMatchPacks();
   const select = $('#pack-match');
   if (!select) return;
-  const followedMatches = state.followedMatches.map(getMatch).filter(Boolean);
+  const matchesById = new Map(listComposerMatches().map((match) => [match.id, match]));
+  state.followedMatches.map(getMatch).filter(Boolean).forEach((match) => matchesById.set(match.id, match));
+  Object.entries(state.matchPostProgress).forEach(([matchId, progress]) => {
+    const match = getMatch(matchId) || progress.match;
+    if (match) matchesById.set(match.id, match);
+  });
+  state.matchPacks.forEach((pack) => {
+    const match = getMatch(pack.matchId) || pack.match;
+    if (match) matchesById.set(match.id, match);
+  });
+  const availableMatches = [...matchesById.values()];
   const previousSelection = selectedPackMatchId || state.packMatchId || select.value;
-  select.innerHTML = '<option value="">Suis un match pour choisir</option>' + followedMatches.map((match) => {
+  select.innerHTML = `<option value="">Choisir un match</option>${availableMatches.map((match) => {
     const date = window.TribuneSports.formatDate(match.date.slice(0, 10), { day: 'numeric', month: 'short' });
     return `<option value="${escapeHtml(match.id)}">${escapeHtml(match.home)} – ${escapeHtml(match.away)} · ${escapeHtml(date)}</option>`;
-  }).join('');
-  select.value = followedMatches.some((match) => match.id === previousSelection) ? previousSelection : '';
+  }).join('')}`;
+  select.value = availableMatches.some((match) => match.id === previousSelection) ? previousSelection : '';
   selectedPackMatchId = select.value;
-  const eligible = Boolean(selectedPackMatchId && state.packs > 0);
-  $('#open-pack').disabled = !eligible;
-  $('#open-pack').querySelector('span:first-child').textContent = state.packs < 1 ? 'Publier 3 fois' : eligible ? 'Ouvrir mon pack' : 'Suis un match';
+  const matchPacks = state.matchPacks.filter((pack) => pack.matchId === selectedPackMatchId);
+  const progressCount = state.matchPostProgress[selectedPackMatchId]?.count || 0;
+  const progressStep = matchPacks.length || (progressCount >= POSTS_PER_MATCH_PACK && getMatch(selectedPackMatchId)?.status !== 'finished')
+    ? POSTS_PER_MATCH_PACK
+    : progressCount % POSTS_PER_MATCH_PACK;
+  $('#pack-progress-fill').style.width = `${Math.min(100, progressStep / POSTS_PER_MATCH_PACK * 100)}%`;
+  $('#pack-progress-copy').textContent = matchPacks.length
+    ? `${matchPacks.length} pack${matchPacks.length > 1 ? 's' : ''} prêt${matchPacks.length > 1 ? 's' : ''}`
+    : progressCount >= POSTS_PER_MATCH_PACK
+      ? '3 / 3 · en attente de la fin du match'
+      : `${progressStep} / 3 · ${MIN_MATCH_POST_LENGTH} caractères minimum`;
+  $('#pack-count').textContent = `${state.matchPacks.length} disponible${state.matchPacks.length > 1 ? 's' : ''}`;
+  $('#open-pack').disabled = !matchPacks.length;
+  $('#open-pack').querySelector('span:first-child').textContent = matchPacks.length ? 'Ouvrir le pack de match' : 'Pack après le match';
+  if ($('#daily-pack-count')) $('#daily-pack-count').textContent = `${state.dailyPacks} disponible${state.dailyPacks > 1 ? 's' : ''}`;
+  if ($('#open-daily-pack')) $('#open-daily-pack').disabled = state.dailyPacks < 1;
 }
 
 function renderProfile() {
@@ -1156,7 +1415,7 @@ function selectComposerMatch(matchId) {
   selectedMatchMentions = [];
   hideMentionSuggestions();
   $('#compose-selected-match').textContent = match ? `${match.home} – ${match.away} · ${window.TribuneSports.formatDate(match.date.slice(0, 10), { day: 'numeric', month: 'short' })}` : 'Choisis un match pour publier';
-  $('#publish-post').disabled = !match || !$('#post-text').value.trim();
+  updateComposerRequirements();
   renderComposerSearchResults();
   if (!match) return;
   const matchDate = match.date.slice(0, 10);
@@ -1174,6 +1433,22 @@ function selectComposerMatch(matchId) {
   else loadMatchAward(match.id);
 }
 
+function updateComposerRequirements() {
+  const text = $('#post-text').value.trim();
+  const remaining = Math.max(0, MIN_MATCH_POST_LENGTH - text.length);
+  $('#char-count').textContent = `${text.length} / 280`;
+  $('#publish-post').disabled = !text || !composeMatchId;
+  const hint = $('#compose-pack-requirement');
+  if (hint) {
+    hint.classList.toggle('is-ready', Boolean(composeMatchId && !remaining));
+    hint.textContent = !composeMatchId
+      ? 'Choisis un match pour progresser vers son pack.'
+      : remaining
+        ? `${remaining} caractères de plus pour compter vers le pack de ce match.`
+        : 'Cette publication comptera vers le pack de ce match.';
+  }
+}
+
 async function loadComposerMatchesForDate(date, preferredMatchId = '') {
   const requestId = ++composerDateRequestId;
   const matchSelect = $('#compose-match-select');
@@ -1189,6 +1464,7 @@ async function loadComposerMatchesForDate(date, preferredMatchId = '') {
     }
     if (requestId !== composerDateRequestId) return;
     dateMatches = (dateMatches || []).filter((match) => match.date.slice(0, 10) === date);
+    if (unlockCompletedMatchPacks()) renderPackMatchOptions();
     matchSelect.innerHTML = `<option value="">${dateMatches.length ? 'Sélectionne un match…' : 'Aucun match à cette date'}</option>${dateMatches.map((match) => `<option value="${escapeHtml(match.id)}">${escapeHtml(match.home)} – ${escapeHtml(match.away)} · ${escapeHtml(match.competitionLabel || match.competition)}</option>`).join('')}`;
     matchSelect.disabled = !dateMatches.length;
     const selectedId = dateMatches.some((match) => match.id === preferredMatchId) ? preferredMatchId : '';
@@ -1212,8 +1488,7 @@ function openComposerModal(matchId = '') {
   $('#compose-match-search').value = '';
   $('#compose-match-date').value = date;
   $('#compose-selected-match').textContent = 'Choisis un match pour publier';
-  $('#char-count').textContent = `${$('#post-text').value.length} / 280`;
-  $('#publish-post').disabled = !$('#post-text').value.trim();
+  updateComposerRequirements();
   setComposerMode('date');
   loadComposerMatchesForDate(date, presetMatch?.id || '');
   window.requestAnimationFrame(() => $('#post-text').focus());
@@ -1250,93 +1525,141 @@ function publishPost() {
     showToast('Choisis un match pour lier ta publication.');
     return;
   }
+  const countsForPack = text.length >= MIN_MATCH_POST_LENGTH;
+  const match = getMatch(matchId);
   const mentions = selectedMatchMentions.filter((mention) => text.includes(mention.handle));
   state.posts.unshift({ id: `post-${Date.now()}`, author: state.profileName, handle: '@alexmartin', initials: getUserInitials(), avatarClass: 'avatar-you', matchId, text, mentions, likes: 0, replies: 0, time: "à l'instant", createdAt: Date.now(), isMine: true });
   state.points += 15;
-  state.postsSincePack += 1;
-  let earnedPack = false;
-  if (state.postsSincePack >= 3) {
-    state.postsSincePack = 0;
-    state.packs += 1;
-    earnedPack = true;
-  }
+  let progress = state.matchPostProgress[matchId];
+  if (!progress) progress = state.matchPostProgress[matchId] = { count: 0 };
+  if (match) progress.match = matchSnapshot(match);
+  if (countsForPack) progress.count += 1;
+  const unlockedPacks = match ? unlockFinishedMatchPacks(match) : 0;
+  selectedPackMatchId = matchId;
+  state.packMatchId = matchId;
+  state.postsSincePack = progress.count % POSTS_PER_MATCH_PACK;
+  const progressCount = progress.count;
   saveState();
   textarea.value = '';
   selectedMatchMentions = [];
   hideMentionSuggestions();
   $('#compose-modal').classList.add('hidden');
   composeMatchId = '';
-  $('#char-count').textContent = '0 / 280';
-  $('#publish-post').disabled = true;
+  updateComposerRequirements();
   renderAll();
   openMatchPage(matchId);
-  showToast(earnedPack ? 'Publication en ligne : +15 points et un pack débloqué !' : 'Publication en ligne : +15 points fan.');
+  const progressMessage = !countsForPack
+    ? `Texte publié, mais ${MIN_MATCH_POST_LENGTH} caractères minimum pour compter vers un pack.`
+    : unlockedPacks
+      ? 'Pack du match débloqué ! Ouvre-le après la fin de la rencontre.'
+      : progressCount >= POSTS_PER_MATCH_PACK
+        ? 'Publication ajoutée. Le pack sera disponible après la fin du match.'
+        : `${progressCount} / ${POSTS_PER_MATCH_PACK} publications valides sur ce match.`;
+  showToast(`Publication en ligne : +15 points fan. ${progressMessage}`);
 }
 
-function openPackModal() {
-  if (state.packs < 1) {
-    showToast('Publie 3 fois sur des matchs pour gagner un pack.');
+function openPackModal(type = 'match') {
+  currentPackType = type;
+  currentMatchPackId = '';
+  currentPackMatch = null;
+  currentPackAward = null;
+  if (type === 'daily' && state.dailyPacks < 1) {
+    showToast('Ton pack quotidien a déjà été ouvert. Reviens demain.');
     return;
   }
-  if (!selectedPackMatchId || !state.followedMatches.includes(selectedPackMatchId)) {
-    showToast('Suis d’abord un match pour créer un pack associé.');
-    return;
+  if (type === 'match') {
+    const pack = state.matchPacks.find((entry) => entry.matchId === selectedPackMatchId);
+    if (!pack) {
+      showToast('Publie 3 phrases valides sur ce match et attends sa fin pour débloquer le pack.');
+      return;
+    }
+    currentMatchPackId = pack.id;
+    currentPackMatch = getMatch(selectedPackMatchId) || pack.match;
   }
-  const match = getMatch(selectedPackMatchId);
   revealedCards = [];
+  revealCount = 0;
   $('#revealed-cards').innerHTML = '';
-  $('#pack-modal-title').innerHTML = 'Cinq nouvelles<br>histoires à collectionner.';
-  $('#pack-modal-subtitle').textContent = `${match.home} – ${match.away} · Les cartes de cette rencontre`;
-  $('#reveal-pack').innerHTML = 'Déchirer le pack <span>→</span>';
+  $('#pack-modal .section-overline').textContent = type === 'daily' ? 'TRIBUNE · PACK DU JOUR' : 'TRIBUNE · PACK DE MATCH';
+  $('#pack-modal-title').textContent = type === 'daily' ? 'Cinq cartes à découvrir.' : 'Les joueurs de cette rencontre.';
+  $('#pack-modal-subtitle').textContent = type === 'daily'
+    ? 'Un tirage parmi plusieurs clubs et compétitions. · 0 / 5 cartes'
+    : `${currentPackMatch.home} – ${currentPackMatch.away} · ${currentPackMatch.competitionLabel || currentPackMatch.competition} · 0 / 5 cartes`;
+  $('#reveal-pack').innerHTML = 'Révéler la première carte <span>→</span>';
   $('#reveal-pack').disabled = false;
   $('#pack-modal').classList.remove('hidden');
 }
 
 async function revealPack() {
-  if (revealedCards.length) {
+  const revealButton = $('#reveal-pack');
+  if (revealedCards.length && revealCount >= revealedCards.length) {
     state.cards.push(...revealedCards);
-    state.packs = Math.max(0, state.packs - 1);
+    if (currentPackType === 'daily') state.dailyPacks = Math.max(0, state.dailyPacks - 1);
+    else state.matchPacks = state.matchPacks.filter((pack) => pack.id !== currentMatchPackId);
     saveState();
     $('#pack-modal').classList.add('hidden');
+    revealedCards = [];
+    revealCount = 0;
     renderAll();
     showToast('Cinq cartes ajoutées à ta collection.');
     return;
   }
-  const revealButton = $('#reveal-pack');
-  revealButton.disabled = true;
-  revealButton.textContent = 'Recherche des joueurs…';
-  try {
-    await loadPackPlayerPool();
-  } catch (error) {
-    revealButton.disabled = false;
-    revealButton.innerHTML = 'Réessayer <span>→</span>';
-    showToast(error.message);
-    return;
+  if (!revealedCards.length) {
+    revealButton.disabled = true;
+    revealButton.textContent = 'Préparation du paquet…';
+    try {
+      if (currentPackType === 'daily') await loadDailyPackPlayerPool();
+      else await loadPackPlayerPool();
+    } catch (error) {
+      revealButton.disabled = false;
+      revealButton.innerHTML = 'Réessayer <span>→</span>';
+      showToast(error.message);
+      return;
+    }
+    const shuffled = [...playerPool].sort(() => Math.random() - 0.5);
+    const awardPlayer = currentPackAward && shuffled.find((player) => String(player.id) === String(currentPackAward.athleteId) || player.name === currentPackAward.name);
+    let draw;
+    if (currentPackType === 'daily') {
+      const competitionPools = new Map();
+      shuffled.forEach((player) => {
+        const competitionId = player.competitionId || 'unknown';
+        if (!competitionPools.has(competitionId)) competitionPools.set(competitionId, []);
+        competitionPools.get(competitionId).push(player);
+      });
+      const firstFromEachCompetition = [...competitionPools.values()]
+        .sort(() => Math.random() - 0.5)
+        .slice(0, 5)
+        .map((competitionPlayers) => competitionPlayers[Math.floor(Math.random() * competitionPlayers.length)]);
+      const selectedPlayerIds = new Set(firstFromEachCompetition.map((player) => String(player.id)));
+      draw = [...firstFromEachCompetition, ...shuffled.filter((player) => !selectedPlayerIds.has(String(player.id))).slice(0, 5 - firstFromEachCompetition.length)];
+    } else {
+      draw = awardPlayer ? [awardPlayer, ...shuffled.filter((player) => player !== awardPlayer).slice(0, 4)] : shuffled.slice(0, 5);
+    }
+    revealedCards = draw.map((player, index) => ({
+      playerId: player.id,
+      player,
+      isMvp: Boolean(player.isMvp),
+      competitionId: player.competitionId,
+      competitionName: player.competitionName,
+      rarity: player.rarity,
+      matchLabel: player.matchLabel,
+      matchDate: player.matchDate,
+      matchShort: player.isMvp ? 'MVP' : player.matchShort,
+      opponent: player.opponent,
+      awardSource: player.awardSource,
+      instanceId: `${Date.now()}-${index}`
+    }));
+    $('#pack-modal-title').textContent = currentPackType === 'daily' ? 'Le tirage commence.' : 'Le match a livré ses cartes.';
   }
-  const shuffled = [...playerPool].sort(() => Math.random() - 0.5);
-  const awardPlayer = currentPackAward && shuffled.find((player) => String(player.id) === String(currentPackAward.athleteId) || player.name === currentPackAward.name);
-  const draw = awardPlayer ? [awardPlayer, ...shuffled.filter((player) => player !== awardPlayer).slice(0, 4)] : shuffled.slice(0, 5);
-  revealedCards = draw.map((player, index) => ({
-    playerId: player.id,
-    player,
-    isMvp: Boolean(player.isMvp),
-    competitionId: currentPackMatch.competitionId,
-    competitionName: player.competitionName,
-    rarity: player.rarity,
-    matchLabel: player.matchLabel,
-    matchDate: player.matchDate,
-    matchShort: player.isMvp ? 'MVP' : player.matchShort,
-    opponent: player.opponent,
-    awardSource: player.awardSource,
-    instanceId: `${Date.now()}-${index}`
-  }));
-  $('#revealed-cards').innerHTML = revealedCards.map(playerCardMarkup).join('');
-  $('#pack-modal-title').textContent = 'Voilà ce que tu as tiré.';
-  $('#pack-modal-subtitle').textContent = currentPackAward
-    ? `${currentPackAward.name} · ${currentPackAward.title || 'Joueur du match'} · ${currentPackAward.source}`
-    : `${currentPackMatch.home} – ${currentPackMatch.away} · Cinq joueurs de la rencontre`;
+  $('#revealed-cards').insertAdjacentHTML('beforeend', playerCardMarkup(revealedCards[revealCount], revealCount));
+  revealCount += 1;
+  const matchContext = currentPackType === 'daily'
+    ? 'Pack quotidien'
+    : `${currentPackMatch.home} – ${currentPackMatch.away} · ${currentPackMatch.competitionLabel || currentPackMatch.competition}`;
+  $('#pack-modal-subtitle').textContent = `${matchContext} · ${revealCount} / 5 cartes révélées`;
   revealButton.disabled = false;
-  revealButton.innerHTML = 'Ajouter à mon album <span>→</span>';
+  revealButton.innerHTML = revealCount < revealedCards.length
+    ? `Révéler la carte ${revealCount + 1} <span>→</span>`
+    : 'Ajouter les cartes à ma collection <span>→</span>';
 }
 
 function handlePostAction(button) {
@@ -1428,9 +1751,7 @@ renderMatchOptions();
 renderAll();
 
 $('#post-text').addEventListener('input', (event) => {
-  const length = event.target.value.length;
-  $('#char-count').textContent = `${length} / 280`;
-  $('#publish-post').disabled = !event.target.value.trim() || !composeMatchId;
+  updateComposerRequirements();
   renderMentionSuggestions();
 });
 $('#mention-suggestions').addEventListener('mousedown', (event) => event.preventDefault());
@@ -1457,7 +1778,8 @@ $$('[data-match-panel-tab]').forEach((button) => button.addEventListener('click'
   activeMatchPanel = button.dataset.matchPanelTab;
   renderMatchPanelTabs();
 }));
-$('#open-pack').addEventListener('click', openPackModal);
+$('#open-pack').addEventListener('click', () => openPackModal('match'));
+$('#open-daily-pack').addEventListener('click', () => openPackModal('daily'));
 $('#reveal-pack').addEventListener('click', revealPack);
 $('#close-pack').addEventListener('click', () => $('#pack-modal').classList.add('hidden'));
 $('#pack-modal').addEventListener('click', (event) => {
@@ -1492,6 +1814,10 @@ $('#pack-match').addEventListener('change', (event) => {
   selectedPackMatchId = event.target.value;
   state.packMatchId = selectedPackMatchId;
   saveState();
+  renderCards();
+});
+$('#collection-club').addEventListener('change', (event) => {
+  activeClubFilter = event.target.value;
   renderCards();
 });
 
