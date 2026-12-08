@@ -11,7 +11,7 @@
     { id: 'uefa.europa.conf', key: 'Europe', name: 'Ligue Europa Conférence', short: 'UECL', group: 'europe' }
   ];
   const communityAwards = {
-    '401876383': { athleteId: '245243', name: 'Nayef Aguerd', title: 'Homme du match', source: 'Indication de la communauté', competitionId: 'fra.1', matchLabel: 'Marseille – Nice', date: '2026-12-06' }
+    '401876383': { athleteId: '245243', name: 'Nayef Aguerd', title: 'Homme du match', source: 'Indication de la communauté', competitionId: 'fra.1', matchLabel: 'Marseille – Nice', opponent: 'Nice', date: '2026-12-06' }
   };
 
   function localDateString(date = new Date()) {
@@ -277,10 +277,15 @@
     const homeTeam = competitors.find((competitor) => competitor.homeAway === 'home')?.team?.displayName || '';
     const awayTeam = competitors.find((competitor) => competitor.homeAway === 'away')?.team?.displayName || '';
     const matchDate = data.header?.competitions?.[0]?.date?.slice(0, 10) || '';
+    const competitionName = competitions.find((competition) => competition.id === competitionId)?.name || '';
+    const opponentForPlayer = (playerId) => {
+      const playerTeam = rosters.find((team) => team.players.some((player) => String(player.id) === String(playerId)));
+      return rosters.find((team) => team !== playerTeam)?.team.name || '';
+    };
     const playerOfMatch = award
-      ? { ...award, kind: 'community', rarity: 'legendary' }
+      ? { ...award, opponent: award.opponent || opponentForPlayer(award.athleteId), competitionId, competitionName, isMvp: true, kind: 'community', rarity: 'legendary' }
       : isFinished && candidate
-        ? { athleteId: candidate.id, name: candidate.name, title: 'Meilleur joueur estimé', source: 'Estimation Tribune · statistiques ESPN', kind: 'estimated', rarity: 'special', club: candidate.club, clubLogo: candidate.clubLogo, position: candidate.position, performanceScore: candidate.performanceScore, matchLabel: `${homeTeam} – ${awayTeam}`, date: matchDate }
+        ? { athleteId: candidate.id, name: candidate.name, title: 'MVP', source: 'Estimation Tribune · statistiques ESPN', kind: 'estimated', rarity: 'special', isMvp: true, club: candidate.club, clubLogo: candidate.clubLogo, position: candidate.position, performanceScore: candidate.performanceScore, matchLabel: `${homeTeam} – ${awayTeam}`, opponent: opponentForPlayer(candidate.id), competitionId, competitionName, date: matchDate }
         : null;
     return {
       eventId,

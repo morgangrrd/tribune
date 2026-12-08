@@ -180,9 +180,17 @@ function cardDetails(card) {
   return player;
 }
 
+function isMvpRecord(record) {
+  const awardDescription = [record.awardSource, record.source, record.title].filter(Boolean).join(' ');
+  return Boolean(record.isMvp || record.rarity === 'legendary' || record.matchShort === 'MVP'
+    || ['community', 'estimated', 'mvp'].includes(record.kind)
+    || /homme du match|estimation tribune/i.test(awardDescription));
+}
+
 function playerCardMarkup(card, index = 0) {
   const player = cardDetails(card);
-  const rarityClass = { legendary: 'rarity-legendary', special: 'rarity-special', rare: 'rarity-rare' }[card.rarity] || '';
+  const isMvp = isMvpRecord(card);
+  const rarityClass = { legendary: 'rarity-legendary', special: 'rarity-special', rare: 'rarity-rare' }[isMvp ? 'legendary' : card.rarity] || '';
   const competitionId = String(card.competitionId || '').toLowerCase();
   // Les anciennes cartes restent identifiables grâce à leur code court ou leur libellé.
   const matchShort = String(card.matchShort || '').toUpperCase();
@@ -191,12 +199,15 @@ function playerCardMarkup(card, index = 0) {
     || matchShort === 'UCL'
     || /ligue des champions|champions league/i.test(matchLabel);
   const competitionClass = isChampionsLeague ? 'player-card--champions-league' : 'player-card--league';
-  const awardClass = card.rarity === 'legendary' ? 'player-card--man-of-the-match' : '';
-  const rarityLabel = card.editionLabel || { common: 'COMMUNE', legendary: 'HOMME DU MATCH', special: 'SPÉCIALE', rare: 'RARE', fan: 'FAN' }[card.rarity] || 'FAN';
-  const cardSecondaryLabel = card.rarity === 'legendary'
-    ? card.matchLabel || card.awardSource || 'Homme du match'
+  const awardClass = isMvp ? 'player-card--man-of-the-match' : '';
+  const rarityLabel = isMvp ? 'MVP' : card.editionLabel || { common: 'COMMUNE', legendary: 'HOMME DU MATCH', special: 'SPÉCIALE', rare: 'RARE', fan: 'FAN' }[card.rarity] || 'FAN';
+  const competitionName = card.competitionName || window.TribuneSports.competitions.find((competition) => competition.id === competitionId)?.name || '';
+  const matchTeams = matchLabel.split(/\s+[–—]\s+/);
+  const opponent = card.opponent || matchTeams.find((team) => normalizeTeamName(team) !== normalizeTeamName(player.club)) || '';
+  const cardSecondaryLabel = isMvp
+    ? [opponent ? `vs ${opponent}` : card.matchLabel, competitionName].filter(Boolean).join(' · ') || card.awardSource || 'MVP'
     : card.awardSource || card.matchLabel || 'Effectif';
-  const cardTooltip = [card.matchLabel, card.awardSource].filter(Boolean).join(' · ');
+  const cardTooltip = [card.matchLabel, card.matchDate, card.awardSource].filter(Boolean).join(' · ');
   const jersey = player.jersey ? `#${player.jersey}` : '—';
   return `<article class="player-card ${rarityClass} ${competitionClass} ${awardClass}" data-player-details="${escapeHtml(player.id || card.playerId || '')}" role="button" tabindex="0" style="animation-delay:${index * 55}ms" aria-label="Voir les cartes de ${escapeHtml(player.name)} · ${rarityLabel}">
     <div class="player-card-art">
@@ -204,7 +215,7 @@ function playerCardMarkup(card, index = 0) {
       <span class="player-silhouette" aria-hidden="true"></span>
       <div class="player-card-bottom"><div><div class="player-card-name">${escapeHtml(player.name)}</div><div class="player-card-club">${escapeHtml(player.club)}</div></div>${teamLogoMarkup({ name: player.club, abbreviation: player.club.slice(0, 1), logo: player.clubLogo }, 'team-logo-card')}</div>
     </div>
-    <div class="player-card-info"><span>${escapeHtml(card.matchShort || 'MATCH')} <strong>${escapeHtml(card.matchDate || '—')}</strong></span><span title="${escapeHtml(cardTooltip)}">${escapeHtml(cardSecondaryLabel)}</span></div>
+    <div class="player-card-info"><span>${isMvp ? 'MVP' : escapeHtml(card.matchShort || 'MATCH')} <strong>${escapeHtml(card.matchDate || '—')}</strong></span><span title="${escapeHtml(cardTooltip)}">${escapeHtml(cardSecondaryLabel)}</span></div>
   </article>`;
 }
 
@@ -881,27 +892,42 @@ async function openPlayerDetails(playerId) {
   const playerIdValue = String(player.id);
   const detailContent = $('#player-detail-content');
   const cachedAwards = [...matchDetailsCache.values()].map((details) => details.playerOfMatch).filter((award) => award && String(award.athleteId) === String(player.id));
-  const ownedAwards = state.cards.filter((card) => String(card.playerId) === String(player.id) && card.rarity !== 'common' && card.matchLabel).map((card) => ({
-    athleteId: player.id,
-    name: player.name,
-    title: card.rarity === 'legendary' ? 'Homme du match' : card.rarity === 'special' ? 'Meilleur joueur estimé' : 'Performance du match',
-    source: card.awardSource || 'Carte obtenue dans un pack',
-    kind: card.rarity === 'legendary' ? 'community' : 'estimated',
-    rarity: card.rarity,
-    matchLabel: card.matchLabel,
-    matchDate: card.matchDate,
-    competitionId: card.competitionId
-  }));
-  const awards = [...new Map([...window.TribuneSports.getPlayerAwards(player.id), ...cachedAwards, ...ownedAwards].map((award) => [`${award.athleteId}:${award.matchLabel}:${award.rarity || award.kind}`, award])).values()];
-  const specialCards = awards.map((award) => ({
-    player,
-    rarity: award.rarity || (award.kind === 'estimated' ? 'special' : 'legendary'),
-    matchLabel: award.matchLabel,
-    matchDate: award.date ? window.TribuneSports.formatDate(award.date, { day: 'numeric', month: 'short', year: 'numeric' }) : award.matchDate || '—',
-    matchShort: award.kind === 'estimated' ? 'MVP' : 'MOTM',
-    competitionId: award.competitionId,
-    awardSource: award.source
-  }));
+  const ownedAwards = state.cards.filter((card) => String(card.playerId) === String(player.id) && card.rarity !== 'common' && card.matchLabel).map((card) => {
+    const isMvp = isMvpRecord(card);
+    return {
+      athleteId: player.id,
+      name: player.name,
+      title: isMvp ? 'MVP' : 'Performance du match',
+      source: card.awardSource || 'Carte obtenue dans un pack',
+      kind: isMvp ? 'mvp' : 'performance',
+      isMvp,
+      rarity: isMvp ? 'legendary' : card.rarity,
+      matchLabel: card.matchLabel,
+      matchDate: card.matchDate,
+      opponent: card.opponent,
+      competitionId: card.competitionId,
+      competitionName: card.competitionName
+    };
+  });
+  const awards = [...new Map([...window.TribuneSports.getPlayerAwards(player.id), ...cachedAwards, ...ownedAwards].map((award) => {
+    const awardType = isMvpRecord(award) ? 'mvp' : award.rarity || award.kind || 'performance';
+    return [`${award.athleteId}:${award.matchLabel}:${awardType}`, award];
+  })).values()];
+  const specialCards = awards.map((award) => {
+    const isMvp = isMvpRecord(award);
+    return {
+      player,
+      rarity: isMvp ? 'legendary' : award.rarity || 'special',
+      isMvp,
+      matchLabel: award.matchLabel,
+      matchDate: award.date ? window.TribuneSports.formatDate(award.date, { day: 'numeric', month: 'short', year: 'numeric' }) : award.matchDate || '—',
+      matchShort: isMvp ? 'MVP' : 'MATCH',
+      opponent: award.opponent,
+      competitionId: award.competitionId,
+      competitionName: award.competitionName,
+      awardSource: award.source
+    };
+  });
 
   const renderVersions = (hasChampionsLeague, status = '') => {
     if (requestId !== playerDetailsRequestId) return;
@@ -968,6 +994,7 @@ async function loadPackPlayerPool() {
   }
   const players = teams.flatMap((group) => group.players.map((player) => {
     const awarded = currentPackAward && (String(player.id) === String(currentPackAward.athleteId) || player.name === currentPackAward.name);
+    const opponent = teams.find((otherGroup) => otherGroup !== group)?.team.name || '';
     const scoringEvents = details.events.filter((event) => ['Goal', 'Penalty Goal'].includes(event.type) && event.players.some((participant) => String(participant.id) === String(player.id) || participant.name === player.name));
     const goals = Math.max(player.goals || 0, scoringEvents.length);
     const assists = player.assists || 0;
@@ -977,9 +1004,13 @@ async function loadPackPlayerPool() {
       club: group.team.name,
       clubLogo: group.team.logo,
       rarity,
+      isMvp: Boolean(awarded),
       matchLabel: `${match.home} – ${match.away}`,
       matchDate: window.TribuneSports.formatDate(match.date.slice(0, 10), { day: 'numeric', month: 'short' }),
       matchShort: match.short,
+      opponent: awarded ? currentPackAward.opponent || opponent : '',
+      competitionId: match.competitionId,
+      competitionName: window.TribuneSports.competitions.find((competition) => competition.id === match.competitionId)?.name || '',
       awardSource: awarded ? currentPackAward.source : ''
     };
   }));
@@ -1288,11 +1319,14 @@ async function revealPack() {
   revealedCards = draw.map((player, index) => ({
     playerId: player.id,
     player,
+    isMvp: Boolean(player.isMvp),
     competitionId: currentPackMatch.competitionId,
+    competitionName: player.competitionName,
     rarity: player.rarity,
     matchLabel: player.matchLabel,
     matchDate: player.matchDate,
-    matchShort: player.matchShort,
+    matchShort: player.isMvp ? 'MVP' : player.matchShort,
+    opponent: player.opponent,
     awardSource: player.awardSource,
     instanceId: `${Date.now()}-${index}`
   }));
