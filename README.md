@@ -2,9 +2,34 @@
 
 Prototype web autonome d'un réseau social de football : fil de discussions, calendriers, résultats passés, effectifs et cartes de joueurs.
 
-## Lancer
+## Installation et lancement
 
-Ouvrir `index.html` dans un navigateur connecté à Internet. Aucun serveur ni installation n'est nécessaire. Les publications, préférences, points et cartes restent dans le stockage local du navigateur.
+Prérequis : Node.js 20.19+ ou 22.12+.
+
+```sh
+npm install
+npm run dev
+```
+
+Vite affiche l'URL locale à ouvrir. Pour vérifier le build de production :
+
+```sh
+npm run build
+npm run preview
+```
+
+Les publications, préférences, points et cartes restent dans le stockage local du navigateur.
+
+## Structure
+
+- `src/pages/` contient les écrans et le document historique de Tribune.
+- `src/components/` contient les composants React partagés.
+- `src/data/` contient l'accès aux données sportives ESPN.
+- `src/styles/` contient les styles globaux.
+- `src/utils/` contient le chargeur de compatibilité.
+- `src/legacy/` contient la logique impérative de l'application existante.
+
+Le point d'entrée est React/Vite. La page et ses interactions historiques sont montées depuis un document de compatibilité afin de préserver les fonctionnalités pendant leur extraction progressive en composants React.
 
 ## Données sportives
 

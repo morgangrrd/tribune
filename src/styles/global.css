@@ -18,6 +18,7 @@
 }
 
 * { box-sizing: border-box; }
+#root { display: contents; }
 html { min-width: 320px; background: var(--ground); scroll-behavior: smooth; }
 body { margin: 0; color: var(--ink); background: var(--ground); font-family: var(--sans); font-size: 14px; -webkit-font-smoothing: antialiased; }
 button, input, textarea, select { font: inherit; }
