@@ -380,6 +380,7 @@ button { cursor: pointer; }
 .player-card-club { margin-top: 3px; color: rgba(255,255,255,.75); font-size: 8px; }
 .player-card-number { color: rgba(255,255,255,.72); font: 700 17px var(--display); }
 .player-card-info { padding: 9px 10px; display: flex; justify-content: space-between; gap: 4px; color: #8e9a92; font-size: 8px; }
+.player-card-info > span:last-child { min-width: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .player-card-info strong { color: #4c5c51; font-size: 8px; }
 
 .profile-cover { height: 158px; position: relative; margin-top: 20px; padding: 17px; display: flex; align-items: flex-start; justify-content: space-between; overflow: hidden; border-radius: 6px; color: #d2e7d2; background-color: #1e3d30; background-image: repeating-linear-gradient(90deg, transparent 0 63px, rgba(255,255,255,.035) 63px 64px), repeating-linear-gradient(0deg, transparent 0 63px, rgba(255,255,255,.035) 63px 64px); }
@@ -966,6 +967,9 @@ button { cursor: pointer; }
 .player-variant-total { color: #718078; font-size: 9px; }
 .player-variants-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
 .player-variants-grid .player-card { max-width: 250px; }
+.player-variants-grid .player-card.rarity-legendary .player-card-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.player-variants-grid .player-card.rarity-legendary .player-card-info > span:first-child { white-space: nowrap; }
+.player-variants-grid .player-card.rarity-legendary .player-card-info > span:last-child { overflow: visible; text-align: left; text-overflow: clip; white-space: normal; }
 .player-award-source, .player-detail-note { margin: 12px 0 0; color: #68766d; font-size: 9px; line-height: 1.5; }
 .player-award-source { padding-left: 9px; border-left: 3px solid var(--lime); }
 .api-status { color: #91a098; font-size: 9px; }

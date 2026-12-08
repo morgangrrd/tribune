@@ -48,6 +48,7 @@ let currentPackMatch = null;
 let currentPackAward = null;
 let rosterRequestId = 0;
 let teamsRequestId = 0;
+let playerDetailsRequestId = 0;
 let matchesRequestId = 0;
 let competitionStandingsRequestId = 0;
 let competitionTeamsRequestId = 0;
@@ -191,7 +192,11 @@ function playerCardMarkup(card, index = 0) {
     || /ligue des champions|champions league/i.test(matchLabel);
   const competitionClass = isChampionsLeague ? 'player-card--champions-league' : 'player-card--league';
   const awardClass = card.rarity === 'legendary' ? 'player-card--man-of-the-match' : '';
-  const rarityLabel = { common: 'COMMUNE', legendary: 'HOMME DU MATCH', special: 'SPÉCIALE', rare: 'RARE', fan: 'FAN' }[card.rarity] || 'FAN';
+  const rarityLabel = card.editionLabel || { common: 'COMMUNE', legendary: 'HOMME DU MATCH', special: 'SPÉCIALE', rare: 'RARE', fan: 'FAN' }[card.rarity] || 'FAN';
+  const cardSecondaryLabel = card.rarity === 'legendary'
+    ? card.matchLabel || card.awardSource || 'Homme du match'
+    : card.awardSource || card.matchLabel || 'Effectif';
+  const cardTooltip = [card.matchLabel, card.awardSource].filter(Boolean).join(' · ');
   const jersey = player.jersey ? `#${player.jersey}` : '—';
   return `<article class="player-card ${rarityClass} ${competitionClass} ${awardClass}" data-player-details="${escapeHtml(player.id || card.playerId || '')}" role="button" tabindex="0" style="animation-delay:${index * 55}ms" aria-label="Voir les cartes de ${escapeHtml(player.name)} · ${rarityLabel}">
     <div class="player-card-art">
@@ -199,7 +204,7 @@ function playerCardMarkup(card, index = 0) {
       <span class="player-silhouette" aria-hidden="true"></span>
       <div class="player-card-bottom"><div><div class="player-card-name">${escapeHtml(player.name)}</div><div class="player-card-club">${escapeHtml(player.club)}</div></div>${teamLogoMarkup({ name: player.club, abbreviation: player.club.slice(0, 1), logo: player.clubLogo }, 'team-logo-card')}</div>
     </div>
-    <div class="player-card-info"><span>${escapeHtml(card.matchShort || 'MATCH')} <strong>${escapeHtml(card.matchDate || '—')}</strong></span><span>${escapeHtml(card.awardSource || card.matchLabel || 'Effectif')}</span></div>
+    <div class="player-card-info"><span>${escapeHtml(card.matchShort || 'MATCH')} <strong>${escapeHtml(card.matchDate || '—')}</strong></span><span title="${escapeHtml(cardTooltip)}">${escapeHtml(cardSecondaryLabel)}</span></div>
   </article>`;
 }
 
@@ -840,9 +845,41 @@ function renderPlayers() {
   $('#players-empty').classList.toggle('hidden', players.length > 0);
 }
 
-function openPlayerDetails(playerId) {
+function normalizeTeamName(name) {
+  return String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr').replace(/[^a-z0-9]/g, '');
+}
+
+// La liste des clubs et l’effectif LDC sont chargés une fois puis réutilisés depuis les caches.
+async function hasChampionsLeagueVersion(player) {
+  const playerId = String(player.id);
+  if (String(player.competitionId || '') === 'uefa.champions'
+    || state.cards.some((card) => String(card.playerId) === playerId && String(card.competitionId || '') === 'uefa.champions')) return true;
+
+  let teams = teamCache.get('uefa.champions');
+  if (!teams) {
+    teams = await window.TribuneSports.fetchTeams('uefa.champions');
+    teamCache.set('uefa.champions', teams);
+  }
+  const clubName = normalizeTeamName(player.club);
+  const team = teams.find((item) => String(item.id) === String(player.teamId)
+    || (clubName && normalizeTeamName(item.name) === clubName));
+  if (!team) return false;
+
+  const cacheKey = `uefa.champions:${team.id}`;
+  let roster = rosterCache.get(cacheKey);
+  if (!roster) {
+    roster = await window.TribuneSports.fetchRoster('uefa.champions', team);
+    rosterCache.set(cacheKey, roster);
+  }
+  return roster.some((member) => String(member.id) === playerId);
+}
+
+async function openPlayerDetails(playerId) {
   const player = playerCatalog.get(String(playerId)) || state.cards.map(cardDetails).find((item) => String(item.id) === String(playerId));
   if (!player) return;
+  const requestId = ++playerDetailsRequestId;
+  const playerIdValue = String(player.id);
+  const detailContent = $('#player-detail-content');
   const cachedAwards = [...matchDetailsCache.values()].map((details) => details.playerOfMatch).filter((award) => award && String(award.athleteId) === String(player.id));
   const ownedAwards = state.cards.filter((card) => String(card.playerId) === String(player.id) && card.rarity !== 'common' && card.matchLabel).map((card) => ({
     athleteId: player.id,
@@ -856,21 +893,55 @@ function openPlayerDetails(playerId) {
     competitionId: card.competitionId
   }));
   const awards = [...new Map([...window.TribuneSports.getPlayerAwards(player.id), ...cachedAwards, ...ownedAwards].map((award) => [`${award.athleteId}:${award.matchLabel}:${award.rarity || award.kind}`, award])).values()];
-  const commonCard = { player, rarity: 'common', matchLabel: 'Carte de base', matchDate: 'Disponible', matchShort: 'BASE' };
   const specialCards = awards.map((award) => ({
     player,
     rarity: award.rarity || (award.kind === 'estimated' ? 'special' : 'legendary'),
     matchLabel: award.matchLabel,
-    matchDate: award.date ? window.TribuneSports.formatDate(award.date, { day: 'numeric', month: 'short' }) : award.matchDate || '—',
+    matchDate: award.date ? window.TribuneSports.formatDate(award.date, { day: 'numeric', month: 'short', year: 'numeric' }) : award.matchDate || '—',
     matchShort: award.kind === 'estimated' ? 'MVP' : 'MOTM',
     competitionId: award.competitionId,
     awardSource: award.source
   }));
-  const portrait = player.photo ? `<img src="${escapeHtml(player.photo)}" alt="Portrait de ${escapeHtml(player.name)}" onerror="this.hidden=true">` : `<span>${escapeHtml(player.jersey || player.name.slice(0, 1))}</span>`;
-  $('#player-detail-content').innerHTML = `<header class="player-detail-head"><div class="player-detail-portrait">${portrait}</div><div class="player-detail-bio"><span class="section-overline">${escapeHtml(player.position || 'JOUEUR')}</span><h2 id="player-detail-title">${escapeHtml(player.name)}</h2><p>${teamLogoMarkup({ name: player.club, abbreviation: player.club?.slice(0, 1), logo: player.clubLogo }, 'team-logo-detail')}<span>${escapeHtml(player.club || 'Club inconnu')}${player.jersey ? ` · #${escapeHtml(player.jersey)}` : ''}${player.country ? ` · ${escapeHtml(player.country)}` : ''}</span></p></div></header><div class="player-variants-heading"><div><span class="section-overline">CARTES DISPONIBLES</span><h3>${specialCards.length + 1} édition${specialCards.length ? 's' : ''}</h3></div><span class="player-variant-total">${specialCards.length ? `${specialCards.length} spéciale${specialCards.length > 1 ? 's' : ''}` : 'Carte commune'}</span></div><div class="player-variants-grid">${[commonCard, ...specialCards].map(playerCardMarkup).join('')}</div>${specialCards.map((card) => `<p class="player-award-source">${escapeHtml(card.matchLabel)} · ${escapeHtml(card.awardSource)}</p>`).join('') || '<p class="player-detail-note">Chaque joueur possède une carte Commune. Les éditions spéciales apparaissent lorsqu’une distinction est enregistrée.</p>'}`;
-  $('#player-detail-content').querySelector('.player-detail-note')?.remove();
+
+  const renderVersions = (hasChampionsLeague, status = '') => {
+    if (requestId !== playerDetailsRequestId) return;
+    const championshipCard = { player, rarity: 'common', editionLabel: 'CHAMPIONNAT', matchLabel: 'Carte de championnat', matchDate: '—', matchShort: 'BASE' };
+    const championsLeagueCard = { player, rarity: 'common', editionLabel: 'LDC', competitionId: 'uefa.champions', matchLabel: 'Ligue des champions', matchDate: '—', matchShort: 'UCL' };
+    const cards = [championshipCard, ...(hasChampionsLeague ? [championsLeagueCard] : []), ...specialCards];
+    const portrait = player.photo ? `<img src="${escapeHtml(player.photo)}" alt="Portrait de ${escapeHtml(player.name)}" onerror="this.hidden=true">` : `<span>${escapeHtml(player.jersey || player.name.slice(0, 1))}</span>`;
+    detailContent.dataset.playerId = playerIdValue;
+    detailContent.innerHTML = `
+      <header class="player-detail-head">
+        <div class="player-detail-portrait">${portrait}</div>
+        <div class="player-detail-bio">
+          <span class="section-overline">${escapeHtml(player.position || 'JOUEUR')}</span>
+          <h2 id="player-detail-title">${escapeHtml(player.name)}</h2>
+          <p>${teamLogoMarkup({ name: player.club, abbreviation: player.club?.slice(0, 1), logo: player.clubLogo }, 'team-logo-detail')}<span>${escapeHtml(player.club || 'Club inconnu')}${player.jersey ? ` · #${escapeHtml(player.jersey)}` : ''}${player.country ? ` · ${escapeHtml(player.country)}` : ''}</span></p>
+        </div>
+      </header>
+      <div class="player-variants-heading">
+        <div><span class="section-overline">CARTES DISPONIBLES</span><h3>${cards.length} édition${cards.length > 1 ? 's' : ''}</h3></div>
+        <span class="player-variant-total">${specialCards.length ? `${specialCards.length} spéciale${specialCards.length > 1 ? 's' : ''}` : 'Carte de base'}</span>
+      </div>
+      <div class="player-variants-grid">${cards.map(playerCardMarkup).join('')}</div>
+      ${status ? `<p class="player-detail-note">${escapeHtml(status)}</p>` : ''}`;
+  };
+
+  const alreadyHasChampionsLeague = String(player.competitionId || '') === 'uefa.champions'
+    || state.cards.some((card) => String(card.playerId) === playerIdValue && String(card.competitionId || '') === 'uefa.champions');
+  renderVersions(alreadyHasChampionsLeague, alreadyHasChampionsLeague ? '' : 'Vérification de la version Ligue des champions…');
   $('#player-modal').classList.remove('hidden');
   $('#close-player').focus();
+
+  if (alreadyHasChampionsLeague) return;
+  try {
+    const hasChampionsLeague = await hasChampionsLeagueVersion(player);
+    if (requestId === playerDetailsRequestId && detailContent.dataset.playerId === playerIdValue) renderVersions(hasChampionsLeague);
+  } catch (error) {
+    if (requestId === playerDetailsRequestId && detailContent.dataset.playerId === playerIdValue) {
+      renderVersions(false, 'La version Ligue des champions est indisponible pour le moment.');
+    }
+  }
 }
 
 async function loadPackPlayerPool() {
