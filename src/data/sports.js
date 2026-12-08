@@ -1,5 +1,5 @@
 (function attachTribuneSports(global) {
-  const API_ROOT = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
+  const API_ROOT = import.meta.env.DEV ? '/api/espn' : 'https://site.api.espn.com/apis/site/v2/sports/soccer';
   const competitions = [
     { id: 'eng.1', key: 'Premier League', name: 'Premier League', short: 'PL', group: 'league' },
     { id: 'esp.1', key: 'La Liga', name: 'La Liga', short: 'LL', group: 'league' },
