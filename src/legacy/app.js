@@ -182,9 +182,18 @@ function cardDetails(card) {
 function playerCardMarkup(card, index = 0) {
   const player = cardDetails(card);
   const rarityClass = { legendary: 'rarity-legendary', special: 'rarity-special', rare: 'rarity-rare' }[card.rarity] || '';
+  const competitionId = String(card.competitionId || '').toLowerCase();
+  // Les anciennes cartes restent identifiables grâce à leur code court ou leur libellé.
+  const matchShort = String(card.matchShort || '').toUpperCase();
+  const matchLabel = String(card.matchLabel || '');
+  const isChampionsLeague = competitionId === 'uefa.champions'
+    || matchShort === 'UCL'
+    || /ligue des champions|champions league/i.test(matchLabel);
+  const competitionClass = isChampionsLeague ? 'player-card--champions-league' : 'player-card--league';
+  const awardClass = card.rarity === 'legendary' ? 'player-card--man-of-the-match' : '';
   const rarityLabel = { common: 'COMMUNE', legendary: 'HOMME DU MATCH', special: 'SPÉCIALE', rare: 'RARE', fan: 'FAN' }[card.rarity] || 'FAN';
   const jersey = player.jersey ? `#${player.jersey}` : '—';
-  return `<article class="player-card ${rarityClass}" data-player-details="${escapeHtml(player.id || card.playerId || '')}" role="button" tabindex="0" style="animation-delay:${index * 55}ms" aria-label="Voir les cartes de ${escapeHtml(player.name)} · ${rarityLabel}">
+  return `<article class="player-card ${rarityClass} ${competitionClass} ${awardClass}" data-player-details="${escapeHtml(player.id || card.playerId || '')}" role="button" tabindex="0" style="animation-delay:${index * 55}ms" aria-label="Voir les cartes de ${escapeHtml(player.name)} · ${rarityLabel}">
     <div class="player-card-art">
       <div class="card-art-top"><div><span class="player-rating">${escapeHtml(jersey)}</span><span class="player-position">${escapeHtml(player.position)}${player.country ? ` · ${escapeHtml(player.country)}` : ''}</span></div><span class="card-rarity">${rarityLabel}</span></div>
       <span class="player-silhouette" aria-hidden="true"></span>
@@ -843,7 +852,8 @@ function openPlayerDetails(playerId) {
     kind: card.rarity === 'legendary' ? 'community' : 'estimated',
     rarity: card.rarity,
     matchLabel: card.matchLabel,
-    matchDate: card.matchDate
+    matchDate: card.matchDate,
+    competitionId: card.competitionId
   }));
   const awards = [...new Map([...window.TribuneSports.getPlayerAwards(player.id), ...cachedAwards, ...ownedAwards].map((award) => [`${award.athleteId}:${award.matchLabel}:${award.rarity || award.kind}`, award])).values()];
   const commonCard = { player, rarity: 'common', matchLabel: 'Carte de base', matchDate: 'Disponible', matchShort: 'BASE' };
@@ -853,6 +863,7 @@ function openPlayerDetails(playerId) {
     matchLabel: award.matchLabel,
     matchDate: award.date ? window.TribuneSports.formatDate(award.date, { day: 'numeric', month: 'short' }) : award.matchDate || '—',
     matchShort: award.kind === 'estimated' ? 'MVP' : 'MOTM',
+    competitionId: award.competitionId,
     awardSource: award.source
   }));
   const portrait = player.photo ? `<img src="${escapeHtml(player.photo)}" alt="Portrait de ${escapeHtml(player.name)}" onerror="this.hidden=true">` : `<span>${escapeHtml(player.jersey || player.name.slice(0, 1))}</span>`;
@@ -1206,6 +1217,7 @@ async function revealPack() {
   revealedCards = draw.map((player, index) => ({
     playerId: player.id,
     player,
+    competitionId: currentPackMatch.competitionId,
     rarity: player.rarity,
     matchLabel: player.matchLabel,
     matchDate: player.matchDate,
