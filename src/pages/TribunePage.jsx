@@ -3,6 +3,7 @@ import LegacyDocument from '../components/LegacyDocument.jsx';
 import legacyDocument from './TribuneLegacy.txt?raw';
 import { loadLegacyApp } from '../utils/loadLegacyApp.js';
 import '../styles/global.css';
+import '../styles/theme.css';
 
 const legacyBody = legacyDocument.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1] || '';
 

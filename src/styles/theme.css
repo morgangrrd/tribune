@@ -1,0 +1,14 @@
+.card-wrap { --card-shadow-color: rgba(0,0,0,.42); }
+.player-card { --border-color: #8B9298; --card-bg-top: #1E2124; --card-bg-bottom: #15171A; --number-size: 88cqw; --number-fill: rgba(255,255,255,.08); --number-stroke: #fff; --badge-background: radial-gradient(circle at 35% 30%, #fff, #ECEFF2); --badge-background-dark: #111; --badge-foreground: #202A31; --badge-foreground-dark: #fff; --badge-shadow-color: rgba(0,0,0,.45); --watermark-color: rgba(255,255,255,.16); --classic-band-background: #596B5E; --classic-band-foreground: #fff; --classic-logo-background: color-mix(in srgb, #fff 82%, #596B5E 18%); }
+.player-card[data-league="premier-league"] { --accent: #B26BFF; --border-color: #8B9298; --card-bg-top: #1E2124; --card-bg-bottom: #15171A; }
+.player-card[data-league="la-liga"] { --accent: #FF5A5F; --border-color: #8B9298; --card-bg-top: #1E2124; --card-bg-bottom: #15171A; }
+.player-card[data-league="serie-a"] { --accent: #3FA9FF; --border-color: #8B9298; --card-bg-top: #1E2124; --card-bg-bottom: #15171A; }
+.player-card[data-league="bundesliga"] { --accent: #FF4040; --border-color: #8B9298; --card-bg-top: #1E2124; --card-bg-bottom: #15171A; }
+.player-card[data-league="ligue-1"] { --accent: #C6F46B; --border-color: #8B9298; --card-bg-top: #1E2124; --card-bg-bottom: #15171A; }
+.player-card[data-league="europa-league"] { --accent: #FF8A3D; --border-color: #FFA05A; --card-bg-top: #BF5A1C; --card-bg-bottom: #9E4812; }
+.player-card[data-league="conference-league"] { --accent: #4CD27A; --border-color: #5FD68A; --card-bg-top: #357A4A; --card-bg-bottom: #28603A; }
+.player-card[data-league="champions-league"] { --accent: #FFFFFF; --border-color: #7FB0FF; --number-fill: rgba(255,255,255,.14); --number-stroke: #fff; --card-bg-top: #2B5BA8; --card-bg-bottom: #1F4687; }
+.player-card.rarity-special,
+.player-card.player-card--man-of-the-match { --border-color: #E8B84A; }
+.player-card[data-digits="3"] { --number-size: 62cqw; }
+.player-card--match { --match-gold: #E8B84A; --match-light: #F5F5F0; --match-dark: #0A0A0A; --match-score-outline-home: #0A0A0A; --match-score-outline-away: #F5F5F0; --border-color: #E8B84A; }

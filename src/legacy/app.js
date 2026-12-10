@@ -1,17 +1,59 @@
+import { formatPlayerName } from '../utils/formatPlayerName.js';
+
 const STORAGE_KEY = 'tribune-demo-v1';
-const MIN_MATCH_POST_LENGTH = 40;
 const POSTS_PER_MATCH_PACK = 3;
+const DAILY_PACK_COMPETITIONS = ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1'];
+const EUROPE_PACK_COMPETITIONS = ['uefa.champions', 'uefa.europa', 'uefa.europa.conf'];
+const COLLECTION_EDITIONS = [
+  { id: 'mvp', label: 'Homme du match' },
+  { id: 'uefa.champions', label: 'Ligue des champions' },
+  { id: 'uefa.europa', label: 'Ligue Europa' },
+  { id: 'uefa.europa.conf', label: 'Ligue Conférence' },
+  { id: 'eng.1', label: 'Premier League' },
+  { id: 'esp.1', label: 'La Liga' },
+  { id: 'ger.1', label: 'Bundesliga' },
+  { id: 'fra.1', label: 'Ligue 1' },
+  { id: 'ita.1', label: 'Serie A' }
+];
+const EUROPE_PACK_COST = 150;
+const BONUS_PACK_COST = 50;
+const LOCAL_COMPETITION_LOGOS = {
+  'uefa.champions': new URL('../../cards/logos/competitions/ChampionsLeague-logo.png', import.meta.url).href,
+  'uefa.europa': new URL('../../cards/logos/competitions/EuropaLeague-logo.png', import.meta.url).href,
+  'uefa.europa.conf': new URL('../../cards/logos/competitions/ConferenceLeague.svg', import.meta.url).href,
+  'esp.1': new URL('../../cards/logos/competitions/LaLiga-logo.png', import.meta.url).href,
+  'ita.1': new URL('../../cards/logos/competitions/SerieA-logo.png', import.meta.url).href,
+  'ger.1': new URL('../../cards/logos/competitions/Bundesliga-logo.webp', import.meta.url).href,
+  'fra.1': new URL('../../cards/logos/competitions/Ligue1_logo.png', import.meta.url).href
+};
+const REMOTE_COMPETITION_LOGO_FALLBACKS = {
+  'eng.1': 'https://a.espncdn.com/i/leaguelogos/soccer/500/23.png'
+};
+
+function competitionEditionLabel(competitionId) {
+  if (competitionId === 'uefa.champions') return 'LDC';
+  if (competitionId === 'uefa.europa') return 'LIGUE EUROPA';
+  if (competitionId === 'uefa.europa.conf') return 'LIGUE CONFÉRENCE';
+  return 'CHAMPIONNAT';
+}
+
 const EMPTY_STATE = {
   points: 0,
   packs: 0,
   dailyPacks: 0,
   dailyPackDate: '',
+  europePacks: 0,
+  bonusPacks: 0,
   matchPostProgress: {},
   matchPackAwards: {},
   matchPacks: [],
+  matchRatings: {},
+  ratingVoterId: '',
   postsSincePack: 0,
   cards: [],
+  notifications: [],
   posts: [],
+  postReplies: {},
   likes: [],
   followedMatches: [],
   followedMatchDetails: {},
@@ -29,10 +71,15 @@ const teamCache = new Map();
 const rosterCache = new Map();
 const matchCatalog = new Map();
 const matchDetailsCache = new Map();
+const matchDetailsStatusCache = new Map();
+const matchAwardRequests = new Set();
+const expandedPostReplies = new Set();
 const composerDateCache = new Map();
 const competitionStandingsCache = new Map();
 let collectionTeams = [];
 const collectionRosterRequests = new Set();
+const collectionTeamRequests = new Set();
+const collectionTeamsLoaded = new Set();
 
 let state = loadState();
 let activePage = 'feed';
@@ -48,6 +95,8 @@ let feedTab = 'for-you';
 let showMostLiked = false;
 let activeCardFilter = 'all';
 let activeClubFilter = 'all';
+let activeCardEdition = 'all';
+let activeCardSort = 'rarity';
 let revealedCards = [];
 let revealCount = 0;
 let currentPackType = 'daily';
@@ -56,7 +105,6 @@ let selectedRoster = [];
 let selectedMatchMentions = [];
 let activeMentionRange = null;
 let activeDate = window.TribuneSports.localDateString();
-let selectedPackMatchId = state.packMatchId || '';
 let currentPackMatch = null;
 let currentPackAward = null;
 let rosterRequestId = 0;
@@ -76,16 +124,31 @@ function loadState() {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (stored && typeof stored === 'object') {
       const savedState = { ...EMPTY_STATE, ...stored };
+      savedState.postReplies = stored.postReplies && typeof stored.postReplies === 'object' && !Array.isArray(stored.postReplies)
+        ? { ...stored.postReplies }
+        : {};
+      savedState.matchPostProgress = stored.matchPostProgress && typeof stored.matchPostProgress === 'object' && !Array.isArray(stored.matchPostProgress)
+        ? { ...stored.matchPostProgress }
+        : {};
+      savedState.matchRatings = stored.matchRatings && typeof stored.matchRatings === 'object' ? stored.matchRatings : {};
+      savedState.ratingVoterId = typeof stored.ratingVoterId === 'string' && stored.ratingVoterId ? stored.ratingVoterId : createRatingVoterId();
+      savedState.cards = (Array.isArray(stored.cards) ? stored.cards : []).map((card) => card.rarity === 'fan'
+        ? { ...card, rarity: 'common', editionLabel: card.editionLabel || competitionEditionLabel(card.competitionId) }
+        : card);
       if (!Array.isArray(stored.matchPacks)) savedState.matchPacks = [];
-      if (!stored.matchPostProgress) {
-        savedState.matchPostProgress = (stored.posts || []).reduce((progress, post) => {
-          if (!post.matchId || String(post.text || '').trim().length < MIN_MATCH_POST_LENGTH) return progress;
-          progress[post.matchId] ||= { count: 0 };
-          progress[post.matchId].count += 1;
-          return progress;
-        }, {});
-      }
+      const postCounts = (Array.isArray(stored.posts) ? stored.posts : []).reduce((counts, post) => {
+        if (!post.matchId || !String(post.text || '').trim()) return counts;
+        counts[post.matchId] = (counts[post.matchId] || 0) + 1;
+        return counts;
+      }, {});
+      Object.entries(postCounts).forEach(([matchId, count]) => {
+        const progress = savedState.matchPostProgress[matchId] ||= { count: 0 };
+        progress.count = Math.max(Number(progress.count) || 0, count);
+      });
       if (!stored.matchPackAwards) savedState.matchPackAwards = {};
+      savedState.bonusPacks = Math.max(0, Math.floor(Number(stored.bonusPacks) || 0));
+      if (!stored.matchPackAwards) savedState.matchPackAwards = {};
+      savedState.notifications = Array.isArray(stored.notifications) ? stored.notifications : [];
       if (!Number.isFinite(stored.dailyPacks)) {
         savedState.dailyPacks = Math.max(0, Math.floor(Number(stored.packs) || 0));
         savedState.dailyPackDate = savedState.dailyPacks ? window.TribuneSports.localDateString() : '';
@@ -96,7 +159,11 @@ function loadState() {
   } catch (error) {
     console.info('Session locale indisponible, utilisation de la démo en mémoire.');
   }
-  return { ...EMPTY_STATE, cards: [], posts: [], likes: [], followedMatches: [] };
+  return { ...EMPTY_STATE, ratingVoterId: createRatingVoterId(), cards: [], posts: [], likes: [], followedMatches: [] };
+}
+
+function createRatingVoterId() {
+  return globalThis.crypto?.randomUUID?.() || `local-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function saveState() {
@@ -115,7 +182,30 @@ function grantDailyPackIfDue() {
   saveState();
 }
 
+function renderDailyPackAvailability() {
+  grantDailyPackIfDue();
+  const count = $('#daily-pack-count');
+  const button = $('#open-daily-pack');
+  if (!count || !button) return;
+  if (state.dailyPacks > 0) {
+    count.textContent = `${state.dailyPacks} disponible${state.dailyPacks > 1 ? 's' : ''}`;
+    button.disabled = false;
+    button.querySelector('span:first-child').textContent = 'Ouvrir le pack du jour';
+    return;
+  }
+  const now = new Date();
+  const reset = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const secondsLeft = Math.max(0, Math.floor((reset.getTime() - now.getTime()) / 1000));
+  const hours = String(Math.floor(secondsLeft / 3600)).padStart(2, '0');
+  const minutes = String(Math.floor((secondsLeft % 3600) / 60)).padStart(2, '0');
+  const seconds = String(secondsLeft % 60).padStart(2, '0');
+  count.textContent = `Disponible dans ${hours}:${minutes}:${seconds}`;
+  button.disabled = true;
+  button.querySelector('span:first-child').textContent = 'Pack du jour épuisé';
+}
+
 function matchSnapshot(match) {
+  const [parsedHomeScore, parsedAwayScore] = splitMatchScore(match.score);
   return {
     id: match.id,
     eventId: match.eventId,
@@ -128,23 +218,76 @@ function matchSnapshot(match) {
     away: match.away,
     homeTeam: match.homeTeam,
     awayTeam: match.awayTeam,
+    homeScore: match.homeScore ?? match.homeTeam?.score ?? parsedHomeScore,
+    awayScore: match.awayScore ?? match.awayTeam?.score ?? parsedAwayScore,
+    homeLogo: match.homeLogo || match.homeTeam?.logo || '',
+    awayLogo: match.awayLogo || match.awayTeam?.logo || '',
+    venue: match.venue || match.stadium || '',
+    score: match.score,
     status: match.status
   };
 }
 
 function unlockFinishedMatchPacks(match) {
   const progress = state.matchPostProgress[match.id];
-  if (!progress || match.status !== 'finished') return 0;
+  if (!progress || match.status !== 'finished' || !hasMatchAward(match)) return 0;
   const earnedPacks = Math.floor(progress.count / POSTS_PER_MATCH_PACK);
   let awardedPacks = state.matchPackAwards[match.id] || 0;
   let unlocked = 0;
   while (awardedPacks < earnedPacks) {
     awardedPacks += 1;
-    state.matchPacks.push({ id: `${match.id}:${awardedPacks}`, matchId: match.id, match: matchSnapshot(match) });
+    const pack = { id: `${match.id}:${awardedPacks}`, matchId: match.id, match: matchSnapshot(match) };
+    state.matchPacks.push(pack);
     unlocked += 1;
   }
   state.matchPackAwards[match.id] = awardedPacks;
+  const award = matchDetailsCache.get(match.id)?.playerOfMatch || matchDetailsCache.get(match.id)?.award;
+  const awardMessage = award?.kind === 'estimated'
+    ? `MVP estimé : ${award.name}`
+    : `Homme du match : ${award?.name || 'désigné'}`;
+  state.matchPacks.filter((pack) => pack.matchId === match.id).forEach((pack) => {
+    queueNotification({
+      id: `match-pack-ready:${pack.id}`,
+      type: 'match-pack-ready',
+      packId: pack.id,
+      matchId: match.id,
+      title: `Pack prêt · ${match.home} – ${match.away}`,
+      message: awardMessage
+    });
+  });
   return unlocked;
+}
+
+function queueNotification(notification) {
+  state.notifications ||= [];
+  if (state.notifications.some((item) => item.id === notification.id)) return;
+  state.notifications.unshift({ ...notification, createdAt: Date.now(), read: false });
+}
+
+function hasMatchAward(match) {
+  if (!match || match.status !== 'finished' || matchDetailsStatusCache.get(match.id) !== match.status) return false;
+  const details = matchDetailsCache.get(match.id);
+  return Boolean(details?.playerOfMatch || details?.award);
+}
+
+function refreshMatchPackAvailability(match) {
+  if (!state.matchPostProgress[match.id]) return;
+  const notificationCount = state.notifications.length;
+  const unlocked = unlockFinishedMatchPacks(match);
+  if (unlocked || state.notifications.length > notificationCount) saveState();
+  renderPackAvailability();
+  if (activePage === 'match' && activeMatchId === match.id) renderMatchPackProgress(match);
+}
+
+function loadPendingMatchPackAwards() {
+  Object.entries(state.matchPostProgress).forEach(([matchId, progress]) => {
+    const earnedPacks = Math.floor(progress.count / POSTS_PER_MATCH_PACK);
+    const hasPendingPack = (state.matchPackAwards[matchId] || 0) < earnedPacks;
+    const hasUnopenedPack = state.matchPacks.some((pack) => pack.matchId === matchId);
+    if (!earnedPacks || (!hasPendingPack && !hasUnopenedPack)) return;
+    const match = getMatch(matchId) || progress.match;
+    if (match?.status === 'finished') loadMatchAward(matchId);
+  });
 }
 
 function unlockCompletedMatchPacks() {
@@ -154,8 +297,9 @@ function unlockCompletedMatchPacks() {
     const match = uniqueMatches.get(matchId) || progress.match;
     if (match) uniqueMatches.set(matchId, match);
   });
+  const notificationCount = state.notifications.length;
   const unlocked = [...uniqueMatches.values()].reduce((total, match) => total + unlockFinishedMatchPacks(match), 0);
-  if (unlocked) saveState();
+  if (unlocked || state.notifications.length > notificationCount) saveState();
   return unlocked;
 }
 
@@ -192,11 +336,17 @@ function registerPlayer(player) {
   if (player?.id) playerCatalog.set(String(player.id), player);
 }
 
-function teamLogoMarkup(team, sizeClass = '') {
+function teamLogoMarkup(team, sizeClass = '', options = {}) {
   const name = team?.name || '?';
-  const initial = (team?.abbreviation || name).slice(0, 1);
+  const label = team?.abbreviation || name;
+  const initial = options.initials
+    ? team?.abbreviation
+      ? String(team.abbreviation).slice(0, 2)
+      : name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part.slice(0, 1)).join('').toUpperCase()
+    : String(label).slice(0, 1);
+  const badgeToneClass = options.badgeTone === 'dark' ? ' badge-tone-dark' : '';
   const image = team?.logo ? `<img src="${escapeHtml(team.logo)}" alt="" loading="lazy" onerror="this.hidden=true">` : '';
-  return `<span class="team-logo ${sizeClass}"><span class="team-logo-fallback">${escapeHtml(initial)}</span>${image}</span>`;
+  return `<span class="team-logo ${sizeClass}${badgeToneClass}"><span class="team-logo-fallback">${escapeHtml(initial)}</span>${image}</span>`;
 }
 
 function allPosts() {
@@ -264,6 +414,11 @@ function cardDetails(card) {
   return player;
 }
 
+function classicCardPlayerName(name = '') {
+  const parts = String(name).trim().split(/\s+/).filter(Boolean);
+  return parts.join(' ') || 'Joueur';
+}
+
 function isMvpRecord(record) {
   const awardDescription = [record.awardSource, record.source, record.title].filter(Boolean).join(' ');
   return Boolean(record.isMvp || record.rarity === 'legendary' || record.matchShort === 'MVP'
@@ -271,25 +426,176 @@ function isMvpRecord(record) {
     || /homme du match|estimation tribune/i.test(awardDescription));
 }
 
+function collectionCardCompetitionId(card) {
+  const competitionId = String(card.competitionId || card.player?.competitionId || '').toLowerCase();
+  if (competitionId) return competitionId;
+  const matchShort = String(card.matchShort || '').toUpperCase();
+  return ({ UCL: 'uefa.champions', UEL: 'uefa.europa', UECL: 'uefa.europa.conf', PL: 'eng.1', LL: 'esp.1', BL: 'ger.1', L1: 'fra.1', SA: 'ita.1' })[matchShort] || '';
+}
+
+function collectionCardRarityOrder(card) {
+  if (isMvpRecord(card)) return 0;
+  const index = COLLECTION_EDITIONS.findIndex((edition) => edition.id === collectionCardCompetitionId(card));
+  return index < 1 ? COLLECTION_EDITIONS.length : index;
+}
+
+function compareCollectionCards(first, second) {
+  const firstPlayer = cardDetails(first);
+  const secondPlayer = cardDetails(second);
+  const firstRank = collectionCardRarityOrder(first);
+  const secondRank = collectionCardRarityOrder(second);
+  const compareText = (firstValue, secondValue) => String(firstValue || '').localeCompare(String(secondValue || ''), 'fr', { sensitivity: 'base' });
+  if (activeCardSort === 'club') {
+    return compareText(firstPlayer.club, secondPlayer.club)
+      || firstRank - secondRank
+      || compareText(firstPlayer.name, secondPlayer.name);
+  }
+  if (activeCardSort === 'league') {
+    return firstRank - secondRank
+      || compareText(first.competitionName || firstPlayer.competitionName, second.competitionName || secondPlayer.competitionName)
+      || compareText(firstPlayer.club, secondPlayer.club)
+      || compareText(firstPlayer.name, secondPlayer.name);
+  }
+  return firstRank - secondRank
+    || compareText(firstPlayer.club, secondPlayer.club)
+    || compareText(firstPlayer.name, secondPlayer.name);
+}
+
+function localizedPosition(position = '') {
+  const normalized = String(position).trim().toLocaleLowerCase('fr');
+  const translations = {
+    g: 'Gardien',
+    goalkeeper: 'Gardien',
+    keeper: 'Gardien',
+    d: 'Défenseur',
+    defender: 'Défenseur',
+    defence: 'Défenseur',
+    defense: 'Défenseur',
+    m: 'Milieu',
+    midfielder: 'Milieu',
+    midfield: 'Milieu',
+    f: 'Attaquant',
+    forward: 'Attaquant',
+    striker: 'Attaquant',
+    winger: 'Ailier'
+  };
+  return translations[normalized] || position || 'Joueur';
+}
+
+function getPlayerCardMatch(card) {
+  const suppliedMatch = card.match || card.matchData;
+  if (suppliedMatch && typeof suppliedMatch === 'object') return suppliedMatch;
+  const eventMatchId = card.eventId && card.competitionId ? `${card.competitionId}-${card.eventId}` : '';
+  const matchedById = getMatch(card.matchId || eventMatchId);
+  if (matchedById) return matchedById;
+  const [homeLabel, awayLabel] = String(card.matchLabel || '').split(/\s+[–—-]\s+/);
+  if (!homeLabel || !awayLabel) return null;
+  const competitionId = String(card.competitionId || '');
+  const candidates = [...matches, ...matchCatalog.values(), ...Object.values(state.followedMatchDetails || {})];
+  return candidates.find((match) => {
+    if (!match || (competitionId && match.competitionId && String(match.competitionId) !== competitionId)) return false;
+    const sameOrder = normalizeTeamName(match.home) === normalizeTeamName(homeLabel)
+      && normalizeTeamName(match.away) === normalizeTeamName(awayLabel);
+    const reverseOrder = normalizeTeamName(match.home) === normalizeTeamName(awayLabel)
+      && normalizeTeamName(match.away) === normalizeTeamName(homeLabel);
+    return sameOrder || reverseOrder;
+  }) || null;
+}
+
+function matchPlayerCardMarkup(card, player, index, options) {
+  const match = getPlayerCardMatch(card);
+  const homeTeam = card.homeTeam || match?.homeTeam || {};
+  const awayTeam = card.awayTeam || match?.awayTeam || {};
+  const matchTeams = String(card.matchLabel || '').split(/\s+[–—-]\s+/);
+  const homeName = String(card.home || match?.home || homeTeam.name || homeTeam.displayName || matchTeams[0] || 'DOMICILE');
+  const awayName = String(card.away || match?.away || awayTeam.name || awayTeam.displayName || matchTeams[1] || 'EXTÉRIEUR');
+  const parsedScores = String(match?.score || '').split(/\s*(?:–|—|:|-)\s*/);
+  const homeScore = String(card.homeScore ?? match?.homeScore ?? homeTeam.score ?? parsedScores[0] ?? '—').trim() || '—';
+  const awayScore = String(card.awayScore ?? match?.awayScore ?? awayTeam.score ?? parsedScores[1] ?? '—').trim() || '—';
+  const numericHomeScore = /^\d+$/.test(homeScore) ? Number(homeScore) : null;
+  const numericAwayScore = /^\d+$/.test(awayScore) ? Number(awayScore) : null;
+  const homeScoreClass = numericHomeScore !== null && numericAwayScore !== null && numericHomeScore < numericAwayScore ? ' is-outline' : '';
+  const awayScoreClass = numericHomeScore !== null && numericAwayScore !== null && numericAwayScore < numericHomeScore ? ' is-outline' : '';
+  const homeLogo = card.homeLogo || homeTeam.logo || match?.homeLogo || '';
+  const awayLogo = card.awayLogo || awayTeam.logo || match?.awayLogo || '';
+  const dateValue = card.date || match?.date || '';
+  const dateLabel = dateValue && window.TribuneSports?.formatDate
+    ? window.TribuneSports.formatDate(String(dateValue).slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' })
+    : card.matchDate || '—';
+  const competitionValue = card.competition;
+  const competitionLabel = String(typeof competitionValue === 'string' ? competitionValue : competitionValue?.name || card.competitionName || match?.competitionLabel || match?.competition || 'COMPÉTITION');
+  const stadium = String(card.stadium || match?.venue || match?.stadium || '');
+  const playerNumber = String(player.number ?? player.jersey ?? card.number ?? '—').replace(/^#/, '');
+  const playerPosition = localizedPosition(player.position || card.position || '');
+  const playerClub = String(player.club || card.club || '—');
+  const competitionLogo = card.competitionLogo || options.competitionLogo || '';
+  const competitionShort = card.competitionShort || options.competitionShort || competitionLabel.slice(0, 3).toUpperCase();
+  const homeAbbreviation = card.homeCode || homeTeam.abbreviation || '';
+  const awayAbbreviation = card.awayCode || awayTeam.abbreviation || '';
+  const scoreDigits = (score) => Math.max(1, score.replace(/\D/g, '').length);
+  const nameLength = (name) => Math.max(1, name.length);
+  const articleLabel = `${homeName} ${homeScore} · ${awayScore} ${awayName} · ${player.name}`;
+
+  return `<div class="card-wrap"><article class="player-card card rarity-legendary player-card--match player-card--man-of-the-match ${options.competitionClass} ${options.lockedClass}" ${options.leagueAttribute} data-home-score-digits="${scoreDigits(homeScore)}" data-away-score-digits="${scoreDigits(awayScore)}" ${options.interactionAttributes} style="--home-name-length:${nameLength(homeName)};--away-name-length:${nameLength(awayName)};--match-player-length:${nameLength(String(player.name || ''))};animation-delay:${index * 55}ms" aria-label="${escapeHtml(articleLabel)}">
+    <div class="match-card-layout">
+      <div class="match-card-background" aria-hidden="true"></div>
+      <div class="match-card-context"><span>${escapeHtml(competitionLabel)} · ${escapeHtml(dateLabel)}</span>${stadium ? `<small>${escapeHtml(stadium)}</small>` : ''}</div>
+      <div class="match-card-home-badge">${teamLogoMarkup({ name: homeName, abbreviation: homeAbbreviation, logo: homeLogo }, 'match-team-badge', { initials: true })}</div>
+      <span class="match-card-home-name">${escapeHtml(homeName)}</span>
+      <div class="match-card-home-score-clip"><span class="match-card-score match-card-home-score${homeScoreClass}">${escapeHtml(homeScore)}</span></div>
+      <div class="match-card-away-score-clip"><span class="match-card-score match-card-away-score${awayScoreClass}">${escapeHtml(awayScore)}</span></div>
+      <div class="match-card-away-badge">${teamLogoMarkup({ name: awayName, abbreviation: awayAbbreviation, logo: awayLogo }, 'match-team-badge', { initials: true })}</div>
+      <span class="match-card-away-name">${escapeHtml(awayName)}</span>
+      <div class="match-card-footer">
+        <div class="match-card-player-copy"><span>HOMME DU MATCH</span><strong>${escapeHtml(player.name || 'Joueur')}</strong><small>#${escapeHtml(playerNumber)} · ${escapeHtml(playerPosition)} · ${escapeHtml(playerClub)}</small></div>
+        ${teamLogoMarkup({ name: competitionLabel, abbreviation: competitionShort, logo: competitionLogo }, 'match-competition-badge', { initials: true })}
+      </div>
+    </div>
+  </article></div>`;
+}
+
 function playerCardMarkup(card, index = 0) {
   const player = cardDetails(card);
   const isMvp = isMvpRecord(card);
-  const rarityClass = { legendary: 'rarity-legendary', special: 'rarity-special', rare: 'rarity-rare' }[isMvp ? 'legendary' : card.rarity] || '';
+  const rarityClass = { common: 'rarity-common', legendary: 'rarity-legendary', special: 'rarity-special', rare: 'rarity-rare' }[isMvp ? 'legendary' : card.rarity] || '';
   const competitionId = String(card.competitionId || '').toLowerCase();
-  // Les anciennes cartes restent identifiables grâce à leur code court ou leur libellé.
   const matchShort = String(card.matchShort || '').toUpperCase();
   const matchLabel = String(card.matchLabel || '');
+  const competition = window.TribuneSports.competitions.find((item) => item.id === competitionId);
+  const competitionName = card.competitionName || competition?.name || '';
+  const competitionShort = competition?.short || matchShort;
+  const competitionLogo = LOCAL_COMPETITION_LOGOS[competitionId] || currentCompetitionLogos[competitionId] || card.competitionLogo || REMOTE_COMPETITION_LOGO_FALLBACKS[competitionId] || '';
+  const competitionMaskStyle = competitionLogo
+    ? `style="--league-mask:url(&quot;${escapeHtml(competitionLogo)}&quot;)"`
+    : '';
   const isChampionsLeague = competitionId === 'uefa.champions'
     || matchShort === 'UCL'
     || /ligue des champions|champions league/i.test(matchLabel);
-  const competitionClass = isChampionsLeague ? 'player-card--champions-league' : 'player-card--league';
+  const isConferenceLeague = competitionId === 'uefa.europa.conf' || matchShort === 'UECL' || /conférence|conference league/i.test(competitionName);
+  const isEuropaLeague = !isConferenceLeague && (competitionId === 'uefa.europa' || matchShort === 'UEL' || /ligue europa|europa league/i.test(competitionName));
+  const competitionClass = isChampionsLeague
+    ? 'player-card--champions-league'
+    : isConferenceLeague
+      ? 'player-card--conference-league'
+      : isEuropaLeague
+        ? 'player-card--europa-league'
+        : 'player-card--league';
+  const leagueTheme = {
+    'eng.1': 'premier-league',
+    'esp.1': 'la-liga',
+    'ita.1': 'serie-a',
+    'ger.1': 'bundesliga',
+    'fra.1': 'ligue-1',
+    'uefa.champions': 'champions-league',
+    'uefa.europa': 'europa-league',
+    'uefa.europa.conf': 'conference-league'
+  }[competitionId] || (isChampionsLeague ? 'champions-league' : isConferenceLeague ? 'conference-league' : isEuropaLeague ? 'europa-league' : '');
   const awardClass = isMvp ? 'player-card--man-of-the-match' : '';
   const lockedClass = card.isLocked ? 'is-locked' : '';
-  const interactionAttributes = card.isLocked
+  const interactionAttributes = card.isLocked || card.isPreview
     ? 'aria-disabled="true"'
     : `data-player-details="${escapeHtml(player.id || card.playerId || '')}" role="button" tabindex="0"`;
-  const rarityLabel = isMvp ? 'MVP' : card.editionLabel || { common: 'COMMUNE', legendary: 'HOMME DU MATCH', special: 'SPÉCIALE', rare: 'RARE', fan: 'FAN' }[card.rarity] || 'FAN';
-  const competitionName = card.competitionName || window.TribuneSports.competitions.find((competition) => competition.id === competitionId)?.name || '';
+  const rarityLabel = isMvp ? 'HOMME DU MATCH' : card.rarity === 'special' ? 'SPÉCIALE' : card.rarity === 'rare' ? 'RARE' : card.editionLabel || { common: 'CHAMPIONNAT', legendary: 'HOMME DU MATCH', special: 'SPÉCIALE', rare: 'RARE', fan: 'CHAMPIONNAT' }[card.rarity] || 'CHAMPIONNAT';
   const matchTeams = matchLabel.split(/\s+[–—]\s+/);
   const opponent = card.opponent || matchTeams.find((team) => normalizeTeamName(team) !== normalizeTeamName(player.club)) || '';
   const cardSecondaryLabel = isMvp
@@ -297,14 +603,49 @@ function playerCardMarkup(card, index = 0) {
     : card.awardSource || card.matchLabel || 'Effectif';
   const cardTooltip = [card.matchLabel, card.matchDate, card.awardSource].filter(Boolean).join(' · ');
   const jersey = player.jersey ? `#${player.jersey}` : '—';
-  return `<article class="player-card ${rarityClass} ${competitionClass} ${awardClass} ${lockedClass}" ${interactionAttributes} style="animation-delay:${index * 55}ms" aria-label="${card.isLocked ? `Carte ${rarityLabel} de ${escapeHtml(player.name)} · à obtenir` : `Voir les cartes de ${escapeHtml(player.name)} · ${rarityLabel}`} ">
+  const classicCardNumber = String(player.jersey || '—').replace(/^#/, '');
+  const cardDigitCount = Math.min(3, Math.max(1, classicCardNumber.length));
+  const classicCardMeta = [localizedPosition(player.position), player.country, player.club].filter(Boolean).join(' · ');
+  const classicCardEdition = competitionName || card.editionLabel || 'CHAMPIONNAT';
+  const classicCompetitionFallback = competition?.short || competitionName.slice(0, 1) || 'L';
+  const leagueAttribute = leagueTheme ? `data-league="${leagueTheme}"` : '';
+  const classicPlayerName = classicCardPlayerName(player.name);
+  const competitionLogoClass = {
+    'eng.1': 'classic-card-league-logo--premier-league',
+    'esp.1': 'classic-card-league-logo--la-liga',
+    'fra.1': 'classic-card-league-logo--ligue-1',
+    'ita.1': 'classic-card-league-logo--serie-a'
+  }[competitionId] || '';
+  const playerTeam = collectionTeams.find((team) => player.teamId
+    && String(team.id) === String(player.teamId)
+    && (!player.competitionId || team.competitionId === String(player.competitionId)))
+    || collectionTeams.find((team) => normalizeTeamName(team.name) === normalizeTeamName(player.club));
+  const rawClubColor = card.clubColor || player.clubColor || player.teamColor || playerTeam?.color || playerTeam?.primaryColor || '';
+  const clubNumberColor = typeof rawClubColor === 'string' && /^#(?:[\da-f]{3}|[\da-f]{6}|[\da-f]{8})$/i.test(rawClubColor.trim())
+    ? rawClubColor.trim()
+    : '';
+  const clubNumberColorStyle = clubNumberColor ? `--club-number-color:${clubNumberColor};` : '';
+  const clubLogo = player.clubLogo || card.clubLogo || playerTeam?.logo || '';
+  if (isMvp) {
+    return matchPlayerCardMarkup(card, player, index, {
+      competitionLogo,
+      competitionName,
+      competitionShort,
+      competitionClass,
+      lockedClass,
+      leagueAttribute,
+      interactionAttributes
+    });
+  }
+  return `<div class="card-wrap"><article class="player-card card ${rarityClass} ${competitionClass} ${awardClass} ${lockedClass}" ${leagueAttribute} data-digits="${cardDigitCount}" ${interactionAttributes} title="${escapeHtml(player.name)}" style="${clubNumberColorStyle}animation-delay:${index * 55}ms" aria-label="${card.isLocked ? `Carte ${rarityLabel} de ${escapeHtml(player.name)} · à obtenir` : card.isPreview ? `Aperçu ${rarityLabel} · ${escapeHtml(player.name)}` : `Voir les cartes de ${escapeHtml(player.name)} · ${rarityLabel}`} ">
     <div class="player-card-art">
-      <div class="card-art-top"><div><span class="player-rating">${escapeHtml(jersey)}</span><span class="player-position">${escapeHtml(player.position)}${player.country ? ` · ${escapeHtml(player.country)}` : ''}</span></div><span class="card-rarity">${rarityLabel}</span></div>
+      <div class="card-art-top"><div><span class="player-rating">${escapeHtml(jersey)}</span><span class="player-position">${escapeHtml(localizedPosition(player.position))}${player.country ? ` · ${escapeHtml(player.country)}` : ''}</span></div><div class="card-edition-head"><span class="player-card-competition" title="${escapeHtml(competitionName)}">${escapeHtml(competitionName || 'Championnat')}</span><span class="card-rarity">${rarityLabel}</span></div></div>
       <span class="player-silhouette" aria-hidden="true"></span>
-      <div class="player-card-bottom"><div><div class="player-card-name">${escapeHtml(player.name)}</div><div class="player-card-club">${escapeHtml(player.club)}</div></div>${teamLogoMarkup({ name: player.club, abbreviation: player.club.slice(0, 1), logo: player.clubLogo }, 'team-logo-card')}</div>
+      <div class="player-card-bottom"><div><div class="player-card-name">${escapeHtml(classicPlayerName)}</div><div class="player-card-club">${escapeHtml(player.club)}</div></div>${teamLogoMarkup({ name: player.club, abbreviation: player.club.slice(0, 1), logo: player.clubLogo }, 'team-logo-card')}</div>
+      <div class="classic-card-data"><span class="classic-card-logo classic-card-league-logo ${competitionLogoClass}" ${competitionMaskStyle}><span class="classic-card-logo-fallback">${escapeHtml(classicCompetitionFallback)}</span>${competitionLogo ? `<img src="${escapeHtml(competitionLogo)}" alt="" loading="lazy" onerror="this.hidden=true">` : ''}</span>${teamLogoMarkup({ name: player.club || '?', abbreviation: playerTeam?.abbreviation, logo: clubLogo }, 'classic-card-logo classic-card-club-logo', { initials: true, badgeTone: card.badgeTone || player.badgeTone })}<span class="classic-card-number">${escapeHtml(classicCardNumber)}</span><div class="classic-card-identity"><strong data-full-name="${escapeHtml(classicPlayerName)}">${escapeHtml(classicPlayerName)}</strong><span>${escapeHtml(classicCardMeta)}</span></div><span class="classic-card-footer">${escapeHtml(classicCardEdition)}</span></div>
     </div>
     <div class="player-card-info"><span>${isMvp ? 'MVP' : escapeHtml(card.matchShort || 'MATCH')} <strong>${escapeHtml(card.matchDate || '—')}</strong></span><span title="${escapeHtml(cardTooltip)}">${escapeHtml(cardSecondaryLabel)}</span></div>
-  </article>`;
+  </article></div>`;
 }
 
 function renderMatchOptions() {
@@ -339,15 +680,33 @@ function postMarkup(post) {
   const match = getMatch(post.matchId);
   const isLiked = state.likes.includes(post.id);
   const likeCount = post.likes + (isLiked ? 1 : 0);
+  const savedReplies = state.postReplies?.[post.id];
+  const replyItems = Array.isArray(savedReplies) ? savedReplies : Array.isArray(post.replyItems) ? post.replyItems : [];
+  const replyCount = Math.max(Number(post.replies) || 0, replyItems.length);
+  const unavailableReplyCount = Math.max(0, replyCount - replyItems.length);
+  const repliesExpanded = expandedPostReplies.has(post.id);
   const author = post.isMine ? state.profileName : post.author;
   const handle = post.isMine ? '@alexmartin' : post.handle;
   const initials = post.isMine ? getUserInitials() : post.initials;
   const avatarClass = post.isMine ? 'avatar-you' : post.avatarClass;
+  const matchStatus = match?.status === 'live' ? 'EN DIRECT' : match?.status === 'finished' ? 'TERMINÉ' : match?.time;
+  const replyMarkup = replyItems.map((reply) => {
+    const replyAuthor = reply.isMine ? state.profileName : reply.author || 'Supporter';
+    const replyHandle = reply.isMine ? '@alexmartin' : reply.handle || '';
+    const replyInitials = reply.isMine ? getUserInitials() : reply.initials || getUserInitials(replyAuthor);
+    const replyAvatar = reply.isMine ? 'avatar-you' : reply.avatarClass || 'avatar-fan';
+    return `<article class="post-reply"><span class="avatar post-reply-avatar ${escapeHtml(replyAvatar)}">${escapeHtml(replyInitials)}</span><div class="post-reply-body"><div class="post-reply-author"><strong>${escapeHtml(replyAuthor)}</strong>${replyHandle ? `<span>${escapeHtml(replyHandle)}</span>` : ''}<span>·</span><span>${escapeHtml(reply.time || '')}</span></div><p>${escapeHtml(reply.text || '')}</p></div></article>`;
+  }).join('');
+  const oldRepliesMarkup = unavailableReplyCount
+    ? `<p class="post-replies-legacy">${unavailableReplyCount} réponse${unavailableReplyCount === 1 ? '' : 's'} précédente${unavailableReplyCount === 1 ? '' : 's'} non disponible${unavailableReplyCount === 1 ? '' : 's'}.</p>`
+    : '';
+  const emptyRepliesMarkup = !replyCount ? '<p class="post-replies-empty">Pas encore de réponse.</p>' : '';
   return `<article class="post-card" data-post-card="${escapeHtml(post.id)}">
     <div class="post-top"><span class="avatar ${avatarClass}">${escapeHtml(initials)}</span><div class="post-author"><strong>${escapeHtml(author)}</strong><span>${escapeHtml(handle)}</span><span>·</span><span>${escapeHtml(post.time)}</span></div><span class="post-time">···</span></div>
-    ${match ? `<div class="post-match-tag"><span class="tag-live">${match.status === 'live' ? '● LIVE' : escapeHtml(match.short)}</span><span>${escapeHtml(match.home)} – ${escapeHtml(match.away)}</span></div>` : ''}
+    ${match ? `<button class="post-match-tag" type="button" data-open-match="${escapeHtml(match.id)}" aria-label="Ouvrir le match ${escapeHtml(match.home)} – ${escapeHtml(match.away)}"><span class="tag-live ${match.status === 'live' ? 'is-live' : ''}">${escapeHtml(matchStatus || match.short)}</span><strong class="post-match-tag-teams">${escapeHtml(match.home)} – ${escapeHtml(match.away)}</strong><span class="post-match-tag-competition">${escapeHtml(match.competitionLabel || match.competition)}</span></button>` : ''}
     <p class="post-copy">${postTextMarkup(post)}</p>
-    <div class="post-actions"><button class="post-action ${isLiked ? 'is-liked' : ''}" data-action="like" data-post-id="${escapeHtml(post.id)}" aria-label="${isLiked ? 'Retirer le j’aime' : 'J’aime cette publication'}"><span>${isLiked ? '♥' : '♡'}</span>${likeCount}</button><button class="post-action" data-action="reply" data-post-id="${escapeHtml(post.id)}" aria-label="Répondre"><span>↩</span>${post.replies}</button><button class="post-action" data-action="share" data-post-id="${escapeHtml(post.id)}" aria-label="Partager"><span>↗</span>Partager</button></div>
+    <div class="post-actions"><button class="post-action ${isLiked ? 'is-liked' : ''}" data-action="like" data-post-id="${escapeHtml(post.id)}" aria-label="${isLiked ? 'Retirer le j’aime' : 'J’aime cette publication'}"><span>${isLiked ? '♥' : '♡'}</span>${likeCount}</button><button class="post-action" data-action="reply" data-post-id="${escapeHtml(post.id)}" aria-label="${repliesExpanded ? 'Masquer' : 'Afficher'} ${replyCount} réponse${replyCount === 1 ? '' : 's'}" aria-expanded="${repliesExpanded}"><span>↩</span>${replyCount}</button><button class="post-action" data-action="share" data-post-id="${escapeHtml(post.id)}" aria-label="Partager"><span>↗</span>Partager</button></div>
+    ${repliesExpanded ? `<section class="post-replies">${replyMarkup}${oldRepliesMarkup}${emptyRepliesMarkup}<form class="reply-form" data-reply-post="${escapeHtml(post.id)}"><span class="avatar post-reply-avatar avatar-you">${escapeHtml(getUserInitials())}</span><input maxlength="160" placeholder="Écrire une réponse…" aria-label="Votre réponse"><button type="submit">Répondre</button></form></section>` : ''}
   </article>`;
 }
 
@@ -491,11 +850,84 @@ function renderMatchPage() {
   container.innerHTML = `<div class="match-hero-top"><span>${escapeHtml(match.competitionLabel || match.competition)} <i>·</i> ${escapeHtml(date)}</span>${status}</div><div class="match-hero-scoreline"><div class="match-hero-team">${teamLogoMarkup(match.homeTeam, 'team-logo-match')}<strong>${escapeHtml(match.home)}</strong><small>${escapeHtml(match.homeCode || '')}</small></div><div class="match-hero-score"><strong>${matchScoreMarkup(match, ':')}</strong><span>${match.status === 'finished' ? 'SCORE FINAL' : escapeHtml(match.time)}</span></div><div class="match-hero-team is-away">${teamLogoMarkup(match.awayTeam, 'team-logo-match')}<strong>${escapeHtml(match.away)}</strong><small>${escapeHtml(match.awayCode || '')}</small></div></div><div class="match-hero-bottom"><span>${escapeHtml(match.venue || 'Calendrier ESPN')} · ${escapeHtml(match.competitionLabel || match.competition)}</span><div><button class="match-follow-button ${followed ? 'is-followed' : ''}" data-follow-match="${escapeHtml(match.id)}">${followed ? 'Suivi ✓' : 'Suivre le match +'}</button><button class="match-compose-button" data-compose-match="${escapeHtml(match.id)}">Publier sur ce match <span>↗</span></button></div></div>`;
   container.insertAdjacentHTML('beforeend', '<section class="match-events-inline" aria-labelledby="match-timeline-heading"><button class="match-timeline-toggle" id="match-timeline-toggle" type="button" aria-expanded="false"><span class="match-timeline-toggle-title" id="match-timeline-heading">TEMPS FORTS</span><span class="match-timeline-toggle-count" id="match-timeline-count">Chargement…</span><span class="match-timeline-toggle-arrow">⌄</span></button><div class="match-events-content hidden" id="match-events-content"><div class="match-inline-timeline-heading"><span class="section-overline">CHRONOLOGIE</span><span id="match-timeline-state"></span></div><div id="match-events-list" class="match-events-list"></div></div></section>');
   renderMatchAward(match);
+  renderMatchRating(match);
+  renderMatchPackProgress(match);
   const details = matchDetailsCache.get(match.id);
   if (details) renderMatchPanels(details);
   else renderMatchPanelsLoading();
   renderMatchPanelTabs();
   renderMatchPosts();
+}
+
+function getMatchMinute(match) {
+  const clock = String(match?.time || '').match(/(\d{1,3})(?:\s*['′]?\s*\+\s*(\d{1,2}))?/);
+  return clock ? Number(clock[1]) + Number(clock[2] || 0) : 0;
+}
+
+function canRateMatch(match) {
+  return match?.status === 'finished' || (match?.status === 'live' && getMatchMinute(match) >= 60);
+}
+
+function getMatchRatingSummary(matchId) {
+  const ratings = state.matchRatings?.[matchId] || {};
+  const values = Object.values(ratings).map(Number).filter((rating) => Number.isInteger(rating) && rating >= 1 && rating <= 10);
+  const userRating = Number(ratings[state.ratingVoterId]);
+  return {
+    average: values.length ? values.reduce((total, rating) => total + rating, 0) / values.length : null,
+    count: values.length,
+    userRating: Number.isInteger(userRating) && userRating >= 1 && userRating <= 10 ? userRating : null
+  };
+}
+
+function renderMatchRating(match) {
+  const panel = $('#match-rating-panel');
+  if (!panel) return;
+  const eligible = canRateMatch(match);
+  panel.classList.toggle('hidden', !eligible);
+  if (!eligible) return;
+  const summary = getMatchRatingSummary(match.id);
+  $('#match-rating-average').textContent = summary.average === null ? '—' : summary.average.toFixed(1);
+  $('#match-rating-count').textContent = summary.count ? `${summary.count} vote${summary.count === 1 ? '' : 's'} · sur cet appareil` : 'Aucun vote';
+  $('#match-rating-message').textContent = summary.userRating
+    ? `Votre note : ${summary.userRating}/10. Vous pouvez la modifier.`
+    : 'Choisissez une note de 1 à 10. Votre vote est enregistré sur cet appareil.';
+  $('#match-rating-choice').innerHTML = Array.from({ length: 10 }, (_, index) => {
+    const rating = index + 1;
+    const selected = rating === summary.userRating;
+    return `<button type="button" class="match-rating-option ${selected ? 'is-selected' : ''}" role="radio" aria-checked="${selected}" aria-label="Noter ${rating} sur 10" data-match-rating-value="${rating}">${rating}</button>`;
+  }).join('');
+}
+
+function renderMatchPackProgress(match) {
+  const progress = state.matchPostProgress[match.id];
+  const postCount = Math.min(POSTS_PER_MATCH_PACK, Math.max(0, progress?.count || 0));
+  const readyNotification = state.notifications.find((notification) => notification.type === 'match-pack-ready' && notification.matchId === match.id);
+  const pack = state.matchPacks.find((entry) => entry.matchId === match.id);
+  const isReady = Boolean(pack || readyNotification);
+  const openedPackCount = state.notifications.filter((notification) => notification.type === 'match-pack-opened' && notification.matchId === match.id).length;
+  const isOpened = !isReady && openedPackCount > 0;
+  const progressBar = $('#match-pack-progress-bar');
+  const progressTrack = $('#match-pack-progress-track');
+  const openButton = $('#open-match-pack');
+  $('#match-pack-progress-count').textContent = `${postCount} / ${POSTS_PER_MATCH_PACK}`;
+  progressBar.style.width = `${postCount / POSTS_PER_MATCH_PACK * 100}%`;
+  progressTrack.setAttribute('aria-valuenow', String(postCount));
+  $('#match-pack-progress-status').textContent = isOpened
+    ? 'Pack ouvert'
+    : isReady
+      ? 'Pack prêt à ouvrir'
+    : postCount < POSTS_PER_MATCH_PACK
+      ? `Encore ${POSTS_PER_MATCH_PACK - postCount} publication${POSTS_PER_MATCH_PACK - postCount === 1 ? '' : 's'} valide${POSTS_PER_MATCH_PACK - postCount === 1 ? '' : 's'} pour débloquer le pack`
+      : match.status === 'finished'
+        ? '3/3 · En attente de la désignation du MVP'
+        : '3/3 · En attente de la fin du match';
+  openButton.classList.toggle('hidden', !isReady && !isOpened);
+  openButton.classList.toggle('is-opened', isOpened);
+  openButton.disabled = isOpened;
+  openButton.innerHTML = isOpened
+    ? '<span>Pack ouvert</span><span aria-hidden="true">✓</span>'
+    : '<span>Ouvrir le pack</span><span aria-hidden="true">→</span>';
+  openButton.setAttribute('aria-label', isOpened ? `Pack ouvert pour ${match.home} – ${match.away}` : `Ouvrir le pack ${match.home} – ${match.away}`);
 }
 
 function renderMatchPanelTabs() {
@@ -545,14 +977,19 @@ function renderMatchAward(match, message = '') {
   panel.classList.add(award.kind === 'community' ? 'is-community' : 'is-estimated');
   registerPlayer(player);
   const title = award.kind === 'community' ? 'HOMME DU MATCH · COMMUNAUTÉ' : 'MEILLEUR JOUEUR · ESTIMATION TRIBUNE';
-  panel.innerHTML = `<span class="match-award-kicker">${title}</span><button class="match-award-player" data-player-details="${escapeHtml(award.athleteId)}">${teamLogoMarkup({ name: player.club || award.club || '', abbreviation: (player.club || award.club || '?').slice(0, 1), logo: player.clubLogo || award.clubLogo }, 'team-logo-award')}<span><strong>${escapeHtml(award.name)}</strong><small>${escapeHtml(player.club || award.club || '')}</small></span><span class="match-award-arrow">↗</span></button><span class="match-award-source">${escapeHtml(award.source)}${award.performanceScore ? ` · Indice ${Math.round(award.performanceScore)}` : ''}</span>`;
+  panel.innerHTML = `<span class="match-award-kicker">${title}</span><button class="match-award-player" type="button" data-player-details="${escapeHtml(award.athleteId)}" aria-label="Voir la carte MVP de ${escapeHtml(award.name)}">${teamLogoMarkup({ name: player.club || award.club || '', abbreviation: (player.club || award.club || '?').slice(0, 1), logo: player.clubLogo || award.clubLogo }, 'team-logo-award')}<span><strong>${escapeHtml(award.name)}</strong><small>${escapeHtml(player.club || award.club || '')}</small></span><span class="match-award-arrow">VOIR LA CARTE ↗</span></button><span class="match-award-source">${escapeHtml(award.source)}${award.performanceScore ? ` · Indice ${Math.round(award.performanceScore)}` : ''}</span>`;
 }
 
 async function loadMatchAward(matchId) {
-  const match = getMatch(matchId);
+  const match = getMatch(matchId) || state.matchPostProgress[matchId]?.match;
   if (!match) return;
   const renderActiveMatchPage = activePage === 'match' && activeMatchId === matchId;
-  const cached = matchDetailsCache.get(matchId);
+  let cached = matchDetailsCache.get(matchId);
+  if (cached && matchDetailsStatusCache.get(matchId) !== match.status) {
+    matchDetailsCache.delete(matchId);
+    matchDetailsStatusCache.delete(matchId);
+    cached = null;
+  }
   if (cached) {
     cached.rosters.flatMap((team) => team.players.map((player) => ({ ...player, club: team.team.name, clubLogo: team.team.logo }))).forEach(registerPlayer);
     if (renderActiveMatchPage) {
@@ -560,8 +997,11 @@ async function loadMatchAward(matchId) {
       renderMatchPanels(cached);
     }
     if (composeMatchId === matchId) renderMentionSuggestions();
+    refreshMatchPackAvailability(match);
     return;
   }
+  if (matchAwardRequests.has(matchId)) return;
+  matchAwardRequests.add(matchId);
   if (renderActiveMatchPage) {
     renderMatchAward(match);
     renderMatchPanelsLoading();
@@ -569,12 +1009,14 @@ async function loadMatchAward(matchId) {
   try {
     const details = await window.TribuneSports.fetchMatchDetails(match.competitionId, match.eventId);
     matchDetailsCache.set(matchId, details);
+    matchDetailsStatusCache.set(matchId, match.status);
     details.rosters.flatMap((team) => team.players.map((player) => ({ ...player, club: team.team.name, clubLogo: team.team.logo }))).forEach(registerPlayer);
     if (renderActiveMatchPage) {
       renderMatchAward(match);
       renderMatchPanels(details);
     }
     if (composeMatchId === matchId) renderMentionSuggestions();
+    refreshMatchPackAvailability(match);
   } catch (error) {
     if (renderActiveMatchPage) {
       renderMatchAward(match, 'Indisponible');
@@ -584,6 +1026,8 @@ async function loadMatchAward(matchId) {
       $('#match-standings').innerHTML = '<div class="match-panel-empty">Classement indisponible pour le moment.</div>';
     }
     if (composeMatchId === matchId && !$('#mention-suggestions').classList.contains('hidden')) $('#mention-suggestions').innerHTML = '<div class="mention-empty">Feuille de match indisponible.</div>';
+  } finally {
+    matchAwardRequests.delete(matchId);
   }
 }
 
@@ -591,18 +1035,30 @@ function renderMatches() {
   const query = ($('#global-search')?.value || '').trim().toLocaleLowerCase('fr');
   let visibleMatches = activeLeague === 'all' ? matches : matches.filter((match) => activeLeague === 'Europe' ? match.competition === 'Europe' : match.competition === activeLeague);
   if (query) visibleMatches = visibleMatches.filter((match) => `${match.home} ${match.away} ${match.competition} ${match.competitionLabel || ''}`.toLocaleLowerCase('fr').includes(query));
-  $('#all-matches').innerHTML = visibleMatches.map((match) => {
-    const statusClass = match.status === 'live' ? 'row-live' : '';
-    const statusText = match.status === 'live' ? `EN DIRECT · ${match.time}` : match.status === 'finished' ? 'TERMINÉ' : match.time;
-    const followed = state.followedMatches.includes(match.id);
-    return `<article class="match-row" data-match-id="${match.id}" data-match-open="${escapeHtml(match.id)}">
-      <div class="match-row-team">${teamLogoMarkup(match.homeTeam, 'team-logo-row')}<span>${escapeHtml(match.home)}</span></div>
-      <div class="match-row-score"><strong>${matchScoreMarkup(match)}</strong><small class="${statusClass}">${statusText}</small></div>
-      <div class="match-row-team away"><span>${escapeHtml(match.away)}</span>${teamLogoMarkup(match.awayTeam, 'team-logo-row')}</div>
-      <div class="match-row-meta"><span class="match-row-league">${escapeHtml(match.competitionLabel || match.competition)}</span><div class="match-row-actions"><button class="match-row-action" data-lineup-toggle="${escapeHtml(match.id)}">Compos</button><button class="match-row-action ${followed ? 'is-followed' : ''}" data-follow-match="${escapeHtml(match.id)}">${followed ? 'Suivi ✓' : 'Suivre +'}</button><button class="match-row-action" data-open-match="${escapeHtml(match.id)}">Discussion ↗</button></div></div>
-      <div class="match-lineup hidden" data-lineup-panel="${escapeHtml(match.id)}"></div>
-    </article>`;
-  }).join('');
+  const competitionGroups = new Map();
+  visibleMatches.forEach((match) => {
+    const key = match.competition || match.competitionLabel || 'Autres matchs';
+    if (!competitionGroups.has(key)) competitionGroups.set(key, { label: match.competitionLabel || match.competition || key, matches: [] });
+    competitionGroups.get(key).matches.push(match);
+  });
+  $('#all-matches').innerHTML = [...competitionGroups.values()].map((group) => `
+    <section class="match-competition-group">
+      <header class="match-competition-heading"><h3>${escapeHtml(group.label)}</h3><div class="match-competition-summary"><span>${group.matches.length} ${group.matches.length === 1 ? 'match' : 'matchs'}</span>${group.matches.some((match) => match.status === 'live') ? '<span class="match-competition-live">EN DIRECT</span>' : ''}</div></header>
+      <div class="match-competition-fixtures">${group.matches.map((match) => {
+        const statusClass = match.status === 'live' ? 'row-live' : '';
+        const statusText = match.status === 'live' ? `EN DIRECT · ${match.time}` : match.status === 'finished' ? 'TERMINÉ' : match.time;
+        const followed = state.followedMatches.includes(match.id);
+        const followLabel = followed ? 'Ne plus suivre' : 'Suivre';
+        const followText = followed ? 'Suivi' : 'Suivre';
+        return `<article class="match-row ${statusClass ? 'is-live' : ''}" data-match-id="${escapeHtml(match.id)}" data-match-open="${escapeHtml(match.id)}" aria-label="Ouvrir ${escapeHtml(match.home)} – ${escapeHtml(match.away)}">
+          <div class="match-row-team">${teamLogoMarkup(match.homeTeam, 'team-logo-row')}<span>${escapeHtml(match.home)}</span></div>
+          <div class="match-row-score"><strong>${matchScoreMarkup(match)}</strong><small class="${statusClass}">${statusText}</small></div>
+          <div class="match-row-team away"><span>${escapeHtml(match.away)}</span>${teamLogoMarkup(match.awayTeam, 'team-logo-row')}</div>
+          <button class="match-row-follow ${followed ? 'is-followed' : ''}" type="button" data-follow-match="${escapeHtml(match.id)}" aria-label="${followLabel} le match ${escapeHtml(match.home)} – ${escapeHtml(match.away)}" aria-pressed="${followed}" title="${followLabel} le match">${followText}</button>
+        </article>`;
+      }).join('')}</div>
+    </section>
+  `).join('');
   $('#matches-empty').classList.toggle('hidden', visibleMatches.length > 0);
   const count = $('[data-competition-count="all"]');
   if (count) count.textContent = matches.length;
@@ -717,11 +1173,17 @@ async function toggleLineup(matchId) {
   button.innerHTML = 'Masquer les compos <span>⌃</span>';
   button.setAttribute('aria-expanded', 'true');
   let details = matchDetailsCache.get(matchId);
+  if (details && matchDetailsStatusCache.get(matchId) !== match.status) {
+    matchDetailsCache.delete(matchId);
+    matchDetailsStatusCache.delete(matchId);
+    details = null;
+  }
   if (!details) {
     panel.innerHTML = '<p class="lineup-status">Chargement des compositions…</p>';
     try {
       details = await window.TribuneSports.fetchMatchDetails(match.competitionId, match.eventId);
       matchDetailsCache.set(matchId, details);
+      matchDetailsStatusCache.set(matchId, match.status);
     } catch (error) {
       panel.innerHTML = `<p class="lineup-status">Compositions indisponibles : ${escapeHtml(error.message)}</p>`;
       return;
@@ -729,6 +1191,7 @@ async function toggleLineup(matchId) {
   }
   renderMatchAward(match);
   panel.innerHTML = renderLineup(match, details);
+  refreshMatchPackAvailability(match);
 }
 
 function renderTonight() {
@@ -741,6 +1204,38 @@ function renderTonight() {
     const status = match.status === 'live' ? `<span class="tonight-status" style="color:#e15e44">${matchScoreMarkup(match)}</span>` : `<span class="tonight-status">${match.time}</span>`;
     return `<button class="tonight-match" data-open-match="${escapeHtml(match.id)}"><span class="tonight-time">${escapeHtml(match.short)}</span><span class="tonight-teams"><span class="tonight-team">${teamLogoMarkup(match.homeTeam, 'team-logo-mini')}${escapeHtml(match.home)}</span><span class="tonight-team">${teamLogoMarkup(match.awayTeam, 'team-logo-mini')}${escapeHtml(match.away)}</span></span>${status}</button>`;
   }).join('');
+}
+
+function renderFinishedMatchResults() {
+  const container = $('#finished-match-results');
+  const finishedMatches = matches.filter((match) => match.status === 'finished').slice(0, 4);
+  if (!finishedMatches.length) {
+    container.innerHTML = '<p class="finished-results-empty">Aucun résultat terminé aujourd’hui.</p>';
+    return;
+  }
+  container.innerHTML = finishedMatches.map((match) => {
+    const details = matchDetailsCache.get(match.id);
+    const award = details?.playerOfMatch || details?.award;
+    const awardKind = award?.kind === 'community' ? 'HOMME DU MATCH ÉLU' : award?.kind === 'estimated' ? 'MEILLEUR JOUEUR ESTIMÉ' : 'HOMME DU MATCH';
+    const rating = getMatchRatingSummary(match.id);
+    const hasRating = rating.average !== null;
+    const ratingCaption = hasRating ? `${rating.count} vote${rating.count === 1 ? '' : 's'} · sur cet appareil` : 'Pas encore de vote';
+    const awardName = award?.name || (details ? 'Donnée indisponible' : 'Chargement…');
+    return `<button class="finished-match-card" type="button" data-open-match="${escapeHtml(match.id)}" aria-label="Ouvrir ${escapeHtml(match.home)} – ${escapeHtml(match.away)}">
+      <span class="finished-match-top"><span>${escapeHtml(match.competitionLabel || match.competition)}</span><span>TERMINÉ</span></span>
+      <span class="finished-match-teams"><span class="finished-match-team">${teamLogoMarkup(match.homeTeam, 'finished-team-logo')}<span>${escapeHtml(match.home)}</span></span><strong>${escapeHtml(match.homeTeam.score || '0')}</strong><span class="finished-match-team">${teamLogoMarkup(match.awayTeam, 'finished-team-logo')}<span>${escapeHtml(match.away)}</span></span><strong>${escapeHtml(match.awayTeam.score || '0')}</strong></span>
+      <span class="finished-match-award"><span class="finished-match-award-mark">MVP</span><span class="finished-match-award-copy"><small>${award ? awardKind : 'DISTINCTION'}</small><strong class="finished-match-award-name">${escapeHtml(awardName)}</strong></span></span>
+      <span class="finished-match-rating"><span>NOTE COMMUNAUTAIRE</span><strong>${hasRating ? rating.average.toFixed(1) : '—'}<small>/10</small></strong><small>${ratingCaption}</small></span>
+    </button>`;
+  }).join('');
+  finishedMatches.forEach((match) => {
+    if (matchDetailsCache.has(match.id) || matchAwardRequests.has(match.id)) return;
+    loadMatchAward(match.id).then(() => {
+      const card = [...container.querySelectorAll('.finished-match-card')].find((item) => item.dataset.openMatch === match.id);
+      if (matchDetailsCache.has(match.id)) renderFinishedMatchResults();
+      else if (card) $('.finished-match-award-name', card).textContent = 'Donnée indisponible';
+    });
+  });
 }
 
 function scoreTickerItemMarkup(match) {
@@ -806,6 +1301,20 @@ function seedMatchPosts() {
     'Le milieu prend de plus en plus de place. Curieux de voir quel coach ajuste en premier.',
     "Cette affiche tient ses promesses. Vous voyez qui prendre l'avantage ?"
   ];
+  const exampleReplies = [
+    [
+      { author: 'Thomas B.', handle: '@thomasb', initials: 'TB', avatarClass: 'avatar-fan', text: 'Le pressing haut fait vraiment la différence.', time: 'il y a 2 min' },
+      { author: 'Samir K.', handle: '@samirballon', initials: 'SK', avatarClass: 'avatar-fan', text: 'Oui, mais ils laissent de l’espace derrière.', time: 'il y a 1 min' },
+      { author: 'Nina Morel', handle: '@ninafoot', initials: 'NM', avatarClass: 'avatar-fan', text: 'Le prochain changement va compter.', time: 'à l’instant' }
+    ],
+    [
+      { author: 'Nina Morel', handle: '@ninafoot', initials: 'NM', avatarClass: 'avatar-fan', text: 'Le côté droit est beaucoup plus actif.', time: 'il y a 3 min' },
+      { author: 'Samir K.', handle: '@samirballon', initials: 'SK', avatarClass: 'avatar-fan', text: 'Je tenterais un changement au milieu.', time: 'il y a 1 min' }
+    ],
+    [
+      { author: 'Thomas B.', handle: '@thomasb', initials: 'TB', avatarClass: 'avatar-fan', text: 'Difficile de choisir, ça peut tourner vite.', time: 'il y a 4 min' }
+    ]
+  ];
   demoPosts.splice(0, demoPosts.length, ...selected.map((match, index) => ({
     id: `match-talk-${match.eventId}`,
     author: ['Nina Morel', 'Thomas B.', 'Samir K.'][index],
@@ -816,6 +1325,7 @@ function seedMatchPosts() {
     text: examples[index],
     likes: [12, 8, 5][index],
     replies: [3, 2, 1][index],
+    replyItems: exampleReplies[index],
     time: 'à l’instant'
   })));
 }
@@ -854,8 +1364,9 @@ async function loadMatchesForDate(date = window.TribuneSports.localDateString())
     seedMatchPosts();
     renderCompetitionLogos();
     renderMatchOptions();
-    renderPackMatchOptions();
+    renderPackAvailability();
     renderAll();
+    loadPendingMatchPackAwards();
     const activeMatch = activePage === 'match' ? getMatch(activeMatchId) : null;
     if (activeMatch?.status === 'live') {
       matchDetailsCache.delete(activeMatch.id);
@@ -980,7 +1491,9 @@ async function openPlayerDetails(playerId) {
   const requestId = ++playerDetailsRequestId;
   const playerIdValue = String(player.id);
   const detailContent = $('#player-detail-content');
-  const cachedAwards = [...matchDetailsCache.values()].map((details) => details.playerOfMatch).filter((award) => award && String(award.athleteId) === String(player.id));
+  const cachedAwards = [...matchDetailsCache.entries()]
+    .map(([matchId, details]) => details.playerOfMatch ? { ...details.playerOfMatch, matchId } : null)
+    .filter((award) => award && String(award.athleteId) === String(player.id));
   const ownedAwards = state.cards.filter((card) => String(card.playerId) === String(player.id) && card.rarity !== 'common' && card.matchLabel).map((card) => {
     const isMvp = isMvpRecord(card);
     return {
@@ -993,6 +1506,8 @@ async function openPlayerDetails(playerId) {
       rarity: isMvp ? 'legendary' : card.rarity,
       matchLabel: card.matchLabel,
       matchDate: card.matchDate,
+      matchId: card.matchId,
+      match: card.match,
       opponent: card.opponent,
       competitionId: card.competitionId,
       competitionName: card.competitionName
@@ -1015,6 +1530,8 @@ async function openPlayerDetails(playerId) {
       matchLabel: award.matchLabel,
       matchDate: award.date ? window.TribuneSports.formatDate(award.date, { day: 'numeric', month: 'short', year: 'numeric' }) : award.matchDate || '—',
       matchShort: isMvp ? 'MVP' : 'MATCH',
+      matchId: award.matchId,
+      match: award.match || (award.matchId ? getMatch(award.matchId) : undefined),
       opponent: award.opponent,
       competitionId: award.competitionId,
       competitionName: award.competitionName,
@@ -1024,20 +1541,24 @@ async function openPlayerDetails(playerId) {
 
   const renderVersions = (hasChampionsLeague, status = '') => {
     if (requestId !== playerDetailsRequestId) return;
-    const championshipCard = {
+    const primaryCompetitionId = String(player.competitionId || '');
+    const primaryCompetition = window.TribuneSports.competitions.find((competition) => competition.id === primaryCompetitionId);
+    const baseEditionCard = {
       player,
       isLocked: !state.cards.some((card) => String(card.playerId) === playerIdValue
-        && String(card.competitionId || '') === String(player.competitionId || '')
-        && !isMvpRecord(card)),
+        && String(card.competitionId || '') === primaryCompetitionId
+        && card.rarity === 'common'),
+      competitionId: primaryCompetitionId,
+      competitionName: primaryCompetition?.name,
       rarity: 'common',
-      editionLabel: 'CHAMPIONNAT',
-      matchLabel: 'Carte de championnat',
+      editionLabel: competitionEditionLabel(primaryCompetitionId),
+      matchLabel: primaryCompetition?.name || 'Carte de base',
       matchDate: '—',
-      matchShort: 'BASE'
+      matchShort: primaryCompetition?.short || 'BASE'
     };
     const championsLeagueCard = {
       player,
-      isLocked: !state.cards.some((card) => String(card.playerId) === playerIdValue && String(card.competitionId || '') === 'uefa.champions'),
+      isLocked: !state.cards.some((card) => String(card.playerId) === playerIdValue && String(card.competitionId || '') === 'uefa.champions' && card.rarity === 'common'),
       rarity: 'common',
       editionLabel: 'LDC',
       competitionId: 'uefa.champions',
@@ -1045,7 +1566,17 @@ async function openPlayerDetails(playerId) {
       matchDate: '—',
       matchShort: 'UCL'
     };
-    const cards = [championshipCard, ...(hasChampionsLeague ? [championsLeagueCard] : []), ...specialCards];
+    const ownedBaseEditions = [...new Map(state.cards
+      .filter((card) => String(card.playerId) === playerIdValue && card.competitionId && card.rarity === 'common')
+      .map((card) => [String(card.competitionId), { ...card, player, isLocked: false }])).values()];
+    const ownsPrimaryEdition = ownedBaseEditions.some((card) => String(card.competitionId) === primaryCompetitionId);
+    const ownsChampionsLeagueEdition = ownedBaseEditions.some((card) => String(card.competitionId) === 'uefa.champions');
+    const cards = [
+      ...(ownsPrimaryEdition ? [] : [baseEditionCard]),
+      ...ownedBaseEditions,
+      ...(hasChampionsLeague && primaryCompetitionId !== 'uefa.champions' && !ownsChampionsLeagueEdition ? [championsLeagueCard] : []),
+      ...specialCards
+    ];
     const portrait = player.photo ? `<img src="${escapeHtml(player.photo)}" alt="Portrait de ${escapeHtml(player.name)}" onerror="this.hidden=true">` : `<span>${escapeHtml(player.jersey || player.name.slice(0, 1))}</span>`;
     detailContent.dataset.playerId = playerIdValue;
     detailContent.innerHTML = `
@@ -1083,7 +1614,16 @@ async function openPlayerDetails(playerId) {
 }
 
 async function loadDailyPackPlayerPool() {
-  const teamResults = await Promise.allSettled(window.TribuneSports.competitions.map(async (competition) => {
+  await loadCompetitionPackPlayerPool(DAILY_PACK_COMPETITIONS, 'Pack quotidien');
+}
+
+async function loadEuropePackPlayerPool() {
+  await loadCompetitionPackPlayerPool(EUROPE_PACK_COMPETITIONS, 'Pack Europe');
+}
+
+async function loadCompetitionPackPlayerPool(competitionIds, awardSource) {
+  const competitions = window.TribuneSports.competitions.filter((competition) => competitionIds.includes(competition.id));
+  const teamResults = await Promise.allSettled(competitions.map(async (competition) => {
     let teams = teamCache.get(competition.id);
     if (!teams) {
       teams = await window.TribuneSports.fetchTeams(competition.id);
@@ -1110,30 +1650,32 @@ async function loadDailyPackPlayerPool() {
     return roster.map((player) => ({ ...player, competitionName: team.competitionName, short: team.short }));
   }));
   const players = rosterResults.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
-  const uniquePlayers = [...new Map(players.map((player) => [String(player.id), player])).values()];
+  const uniquePlayers = [...new Map(players.map((player) => [`${player.competitionId}:${player.id}`, player])).values()];
   if (uniquePlayers.length < 5) throw new Error('Les effectifs ne sont pas disponibles pour créer le pack du jour. Réessaie plus tard.');
-  const dailyPlayers = uniquePlayers.map((player) => ({
+  const competitionPlayers = uniquePlayers.map((player) => ({
     ...player,
-    rarity: 'fan',
+    rarity: 'common',
+    editionLabel: competitionEditionLabel(player.competitionId),
     isMvp: false,
     matchLabel: player.competitionName,
     matchDate: '—',
     matchShort: player.short,
-    awardSource: 'Pack quotidien'
+    awardSource
   }));
-  playerPool.splice(0, playerPool.length, ...dailyPlayers);
+  playerPool.splice(0, playerPool.length, ...competitionPlayers);
   playerPool.forEach(registerPlayer);
 }
 
 async function loadPackPlayerPool() {
   const pack = state.matchPacks.find((entry) => entry.id === currentMatchPackId);
-  const match = getMatch(selectedPackMatchId) || pack?.match;
-  if (!match || !pack) throw new Error('Ce pack de match n’est plus disponible.');
+  const match = pack && (getMatch(pack.matchId) || pack.match);
+  if (!match || !pack) throw new Error('Ce pack spécial n’est plus disponible.');
   currentPackMatch = match;
   let details = matchDetailsCache.get(match.id);
   if (!details) {
     details = await window.TribuneSports.fetchMatchDetails(match.competitionId, match.eventId);
     matchDetailsCache.set(match.id, details);
+    matchDetailsStatusCache.set(match.id, match.status);
   }
   currentPackAward = details.playerOfMatch || details.award;
   let teams = details.rosters || [];
@@ -1154,12 +1696,15 @@ async function loadPackPlayerPool() {
     const scoringEvents = details.events.filter((event) => ['Goal', 'Penalty Goal'].includes(event.type) && event.players.some((participant) => String(participant.id) === String(player.id) || participant.name === player.name));
     const goals = Math.max(player.goals || 0, scoringEvents.length);
     const assists = player.assists || 0;
-    const rarity = awarded ? currentPackAward.rarity || (currentPackAward.kind === 'estimated' ? 'special' : 'legendary') : goals >= 2 || (goals > 0 && assists > 0) ? 'special' : goals > 0 || assists > 0 || player.cleanSheet ? 'rare' : 'fan';
+    const rarity = awarded ? currentPackAward.rarity || (currentPackAward.kind === 'estimated' ? 'special' : 'legendary') : goals >= 2 || (goals > 0 && assists > 0) ? 'special' : goals > 0 || assists > 0 || player.cleanSheet ? 'rare' : 'common';
     return {
       ...player,
       club: group.team.name,
       clubLogo: group.team.logo,
+      matchId: match.id,
+      match: matchSnapshot(match),
       rarity,
+      editionLabel: rarity === 'common' ? competitionEditionLabel(match.competitionId) : '',
       isMvp: Boolean(awarded),
       matchLabel: `${match.home} – ${match.away}`,
       matchDate: window.TribuneSports.formatDate(match.date.slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' }),
@@ -1175,20 +1720,28 @@ async function loadPackPlayerPool() {
   if (playerPool.length < 5) throw new Error('Les effectifs de cette rencontre ne sont pas disponibles.');
 }
 
-async function loadCollectionClubs() {
-  if (collectionTeamsRequestId && collectionTeams.length) return;
-  const requestId = ++collectionTeamsRequestId;
-  const results = await Promise.allSettled(window.TribuneSports.competitions.map(async (competition) => {
-    let teams = teamCache.get(competition.id);
+async function loadCollectionClubs(competitionId) {
+  if (!competitionId || collectionTeamsLoaded.has(competitionId) || collectionTeamRequests.has(competitionId)) return;
+  const competition = window.TribuneSports.competitions.find((item) => item.id === competitionId);
+  if (!competition) return;
+  collectionTeamRequests.add(competitionId);
+  try {
+    let teams = teamCache.get(competitionId);
     if (!teams) {
-      teams = await window.TribuneSports.fetchTeams(competition.id);
-      teamCache.set(competition.id, teams);
+      teams = await window.TribuneSports.fetchTeams(competitionId);
+      teamCache.set(competitionId, teams);
     }
-    return teams.map((team) => ({ ...team, competitionName: competition.name, short: competition.short }));
-  }));
-  if (requestId !== collectionTeamsRequestId) return;
-  collectionTeams = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
-  renderCards();
+    collectionTeams = [
+      ...collectionTeams.filter((team) => team.competitionId !== competitionId),
+      ...teams.map((team) => ({ ...team, competitionName: competition.name, short: competition.short }))
+    ];
+  } catch (error) {
+    collectionTeams = collectionTeams.filter((team) => team.competitionId !== competitionId);
+  } finally {
+    collectionTeamsLoaded.add(competitionId);
+    collectionTeamRequests.delete(competitionId);
+    renderCards();
+  }
 }
 
 async function loadCollectionClubRoster(teamKey) {
@@ -1213,17 +1766,65 @@ async function loadCollectionClubRoster(teamKey) {
   }
 }
 
+let classicCardNameResizeObserver;
+const classicCardNameFontsReady = document.fonts.load('400 10.5px Anton').then(() => document.fonts.ready);
+
+function applyClassicCardNames() {
+  $$('#cards-grid .player-card:not(.player-card--match) .classic-card-identity strong').forEach((nameNode) => {
+    const card = nameNode.closest('.player-card');
+    const cardWidth = card.getBoundingClientRect().width;
+    if (!cardWidth) return;
+    const availableWidth = parseFloat(getComputedStyle(nameNode).width);
+    const formattedName = formatPlayerName(nameNode.dataset.fullName, availableWidth, cardWidth * 0.105);
+    nameNode.textContent = formattedName.text;
+    nameNode.style.transform = formattedName.scaleX < 1 ? `scaleX(${formattedName.scaleX})` : 'none';
+    nameNode.dataset.nameRule = formattedName.rule;
+    nameNode.style.visibility = 'visible';
+  });
+}
+
+function observeClassicCardNames() {
+  const cards = $$('#cards-grid .player-card:not(.player-card--match)');
+  cards.forEach((card) => {
+    const nameNode = card.querySelector('.classic-card-identity strong');
+    if (nameNode) nameNode.style.visibility = 'hidden';
+  });
+  if (!classicCardNameResizeObserver && 'ResizeObserver' in window) {
+    classicCardNameResizeObserver = new ResizeObserver(() => classicCardNameFontsReady.then(applyClassicCardNames));
+  }
+  cards.forEach((card) => classicCardNameResizeObserver?.observe(card));
+  classicCardNameFontsReady.then(applyClassicCardNames);
+}
+
 function renderCards() {
   grantDailyPackIfDue();
   const query = ($('#global-search')?.value || '').trim().toLocaleLowerCase('fr');
   const clubSelect = $('#collection-club');
+  const editionSelect = $('#collection-edition');
+  const competitionSelected = activeCardEdition !== 'all' && activeCardEdition !== 'mvp';
   const previousClub = activeClubFilter;
   if (clubSelect) {
-    const knownClubs = [...new Map(collectionTeams.map((team) => [`${team.competitionId}:${team.id}`, team])).values()];
-    clubSelect.innerHTML = `<option value="all">Tous les clubs</option>${knownClubs.map((team) => `<option value="${escapeHtml(`${team.competitionId}:${team.id}`)}">${escapeHtml(team.name)} · ${escapeHtml(team.competitionName)}</option>`).join('')}`;
+    const knownClubs = collectionTeams.filter((team) => team.competitionId === activeCardEdition);
+    const clubsLoaded = competitionSelected && collectionTeamsLoaded.has(activeCardEdition);
+    if (!competitionSelected || !knownClubs.some((team) => `${team.competitionId}:${team.id}` === previousClub)) activeClubFilter = 'all';
+    const placeholder = !competitionSelected
+      ? 'Choisis une compétition'
+      : !clubsLoaded
+        ? 'Chargement des clubs…'
+        : knownClubs.length ? 'Tous les clubs' : 'Aucun club disponible';
+    clubSelect.innerHTML = `<option value="all">${placeholder}</option>${knownClubs.map((team) => `<option value="${escapeHtml(`${team.competitionId}:${team.id}`)}">${escapeHtml(team.name)}</option>`).join('')}`;
     activeClubFilter = [...clubSelect.options].some((option) => option.value === previousClub) ? previousClub : 'all';
     clubSelect.value = activeClubFilter;
+    clubSelect.disabled = !competitionSelected || !clubsLoaded || knownClubs.length === 0;
   }
+  if (editionSelect) editionSelect.value = activeCardEdition;
+  const sortSelect = $('#collection-sort');
+  if (sortSelect) sortSelect.value = activeCardSort;
+  const activeFilters = Number(activeCardEdition !== 'all') + Number(activeClubFilter !== 'all') + Number(activeCardFilter !== 'all');
+  const filterCount = $('#collection-filter-count');
+  if (filterCount) filterCount.textContent = activeFilters ? `${activeFilters} actif${activeFilters > 1 ? 's' : ''}` : 'Aucun';
+  const clearFiltersButton = $('#clear-collection-filters');
+  if (clearFiltersButton) clearFiltersButton.classList.toggle('hidden', activeFilters === 0);
 
   let cards = [...state.cards];
   if (activeClubFilter !== 'all') {
@@ -1235,8 +1836,9 @@ function renderCards() {
     const isChampionsLeague = competitionId === 'uefa.champions';
     cards = roster.flatMap((player) => {
       const ownedCards = state.cards.filter((card) => String(card.playerId) === String(player.id));
-      const baseCards = ownedCards.filter((card) => String(card.competitionId || player.competitionId) === competitionId && !isMvpRecord(card));
-      const otherVersions = ownedCards.filter((card) => isMvpRecord(card) || (card.competitionId === 'uefa.champions' && !baseCards.includes(card)));
+      const baseCards = ownedCards.filter((card) => String(card.competitionId || player.competitionId) === competitionId && card.rarity === 'common');
+      const otherVersions = ownedCards.filter((card) => !baseCards.includes(card)
+        && (card.rarity !== 'common' || String(card.competitionId || '') !== competitionId));
       const missingBase = {
         playerId: player.id,
         player,
@@ -1257,60 +1859,194 @@ function renderCards() {
   } else {
     $('#collection-status').textContent = `${state.cards.length} cartes obtenues dans ta collection.`;
   }
+  if (activeCardEdition !== 'all') {
+    cards = cards.filter((card) => activeCardEdition === 'mvp'
+      ? isMvpRecord(card)
+      : !isMvpRecord(card) && collectionCardCompetitionId(card) === activeCardEdition);
+  }
   if (activeCardFilter === 'rare') cards = cards.filter((card) => ['rare', 'special', 'legendary'].includes(card.rarity));
   if (query) cards = cards.filter((card) => `${cardDetails(card).name} ${cardDetails(card).club}`.toLocaleLowerCase('fr').includes(query));
+  cards.sort(compareCollectionCards);
+  classicCardNameResizeObserver?.disconnect();
   $('#cards-grid').innerHTML = cards.map(playerCardMarkup).join('');
+  observeClassicCardNames();
   $('#cards-empty').classList.toggle('hidden', cards.length > 0);
-  $('.collection-total').textContent = `· ${activeClubFilter === 'all' ? state.cards.length : cards.length}`;
+  const visibleOwnedCards = cards.filter((card) => !card.isLocked).length;
+  const hasCollectionFilter = activeClubFilter !== 'all' || activeCardEdition !== 'all' || activeCardFilter !== 'all' || Boolean(query);
+  $('.collection-total').textContent = `· ${hasCollectionFilter ? visibleOwnedCards : state.cards.length}`;
+  if (activeClubFilter === 'all' && hasCollectionFilter) {
+    $('#collection-status').textContent = `${visibleOwnedCards} carte${visibleOwnedCards > 1 ? 's' : ''} affichée${visibleOwnedCards > 1 ? 's' : ''} sur ${state.cards.length}.`;
+  }
   $('.collection-count').textContent = state.cards.length;
   $('#points-total').textContent = state.points;
   $('#profile-points').textContent = state.points;
   $('#profile-cards').textContent = state.cards.length;
-  if (activePage === 'cards' && !collectionTeamsRequestId) loadCollectionClubs();
+  renderPackVisual();
+  if (activePage === 'cards' && competitionSelected && !collectionTeamsLoaded.has(activeCardEdition)) loadCollectionClubs(activeCardEdition);
   if ($('#collection-club') && activePage === 'cards' && activeClubFilter !== 'all' && !rosterCache.has(activeClubFilter)) {
     loadCollectionClubRoster(activeClubFilter);
   }
-  renderPackMatchOptions();
+  renderPackAvailability();
 }
 
-function renderPackMatchOptions() {
+function renderPackVisual() {
+  const stack = $('#pack-preview-stack');
+  if (!stack) return;
+  const colors = ['graphite', 'blue', 'orange', 'green', 'graphite'];
+  stack.innerHTML = colors.map((color) => `<div class="card-wrap pack-preview-card" aria-hidden="true"><article class="player-card pack-card-back" data-pack-back="${color}" data-digits="3"><span class="brand pack-back-logo"><span class="brand-mark">T</span><span>TRIBUNE<span class="brand-period">.</span></span></span><span class="classic-card-number">90+</span></article></div>`).join('');
+}
+
+function renderCardPreview() {
+  const ownedPlayer = state.cards.find((card) => card.player)?.player;
+  const player = playerCatalog.values().next().value || playerPool[0] || ownedPlayer || {
+    id: 'preview-player',
+    name: 'Joueur de test',
+    club: 'Club de démonstration',
+    position: 'Midfielder',
+    country: 'FRA',
+    jersey: '10',
+    clubLogo: ''
+  };
+  const competitionCards = window.TribuneSports.competitions.map((competition) => ({
+    player,
+    playerId: player.id,
+    competitionId: competition.id,
+    competitionName: competition.name,
+    rarity: 'common',
+    editionLabel: competitionEditionLabel(competition.id),
+    matchShort: competition.short,
+    matchLabel: competition.name,
+    matchDate: '—',
+    isPreview: true
+  }));
+  const specialCards = [
+    { rarity: 'rare', editionLabel: 'RARE', matchShort: 'PL', matchLabel: 'Performance de championnat', competitionId: 'eng.1', competitionName: 'Premier League' },
+    { rarity: 'special', editionLabel: 'SPÉCIALE', matchShort: 'UEL', matchLabel: 'Performance de coupe', competitionId: 'uefa.europa', competitionName: 'Ligue Europa' }
+  ].map((card) => ({ ...card, player, playerId: player.id, matchDate: '—', isPreview: true }));
+  const cachedMvpCards = [...matchDetailsCache.entries()].flatMap(([matchId, details]) => {
+    const match = getMatch(matchId);
+    const award = details.playerOfMatch || details.award;
+    if (!match || !award) return [];
+    const awardPlayer = (details.rosters || []).flatMap((team) => (team.players || []).map((member) => ({
+      ...member,
+      club: team.team.name,
+      clubLogo: team.team.logo
+    }))).find((member) => String(member.id) === String(award.athleteId)) || {
+      id: award.athleteId,
+      name: award.name || 'Joueur',
+      club: award.club || '',
+      position: award.position || 'Joueur',
+      jersey: award.jersey || '',
+      clubLogo: award.clubLogo || ''
+    };
+    const snapshot = matchSnapshot(match);
+    return [{
+      player: awardPlayer,
+      playerId: awardPlayer.id || award.athleteId,
+      rarity: 'legendary',
+      editionLabel: 'HOMME DU MATCH',
+      isMvp: true,
+      matchShort: 'MVP',
+      matchLabel: `${match.home} – ${match.away}`,
+      matchDate: match.date ? window.TribuneSports.formatDate(match.date.slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' }) : '—',
+      matchId,
+      match: snapshot,
+      home: match.home,
+      away: match.away,
+      homeScore: snapshot.homeScore,
+      awayScore: snapshot.awayScore,
+      date: match.date,
+      stadium: match.venue,
+      competitionId: match.competitionId,
+      competitionName: match.competitionLabel || match.competition,
+      awardSource: award.source || 'Homme du match',
+      isPreview: true
+    }];
+  });
+  const previewMvpCards = cachedMvpCards.length ? cachedMvpCards : [{
+    player: { id: '245243', name: 'Nayef Aguerd', club: 'Marseille', position: 'D', jersey: '21', number: '21' },
+    playerId: '245243',
+    rarity: 'legendary',
+    editionLabel: 'HOMME DU MATCH',
+    isMvp: true,
+    matchShort: 'MVP',
+    matchLabel: 'Marseille – Nice',
+    matchDate: '6 déc. 2026',
+    matchId: 'fra.1-401876383',
+    match: {
+      id: 'fra.1-401876383',
+      eventId: '401876383',
+      competitionId: 'fra.1',
+      competition: 'Ligue 1',
+      competitionLabel: 'Ligue 1',
+      date: '2026-12-06T19:45:00Z',
+      home: 'Marseille',
+      away: 'Nice',
+      homeScore: '1',
+      awayScore: '0',
+      score: '1 – 0',
+      venue: 'Stade Vélodrome',
+      homeTeam: { name: 'Marseille', score: '1' },
+      awayTeam: { name: 'Nice', score: '0' }
+    },
+    home: 'Marseille',
+    away: 'Nice',
+    homeScore: '1',
+    awayScore: '0',
+    date: '2026-12-06T19:45:00Z',
+    stadium: 'Stade Vélodrome',
+    competitionId: 'fra.1',
+    competitionName: 'Ligue 1',
+    awardSource: 'Homme du match',
+    isPreview: true
+  }];
+  $('#card-preview-grid').innerHTML = [...competitionCards, ...specialCards, ...previewMvpCards].map(playerCardMarkup).join('');
+}
+
+function renderPackAvailability() {
   unlockCompletedMatchPacks();
-  const select = $('#pack-match');
-  if (!select) return;
-  const matchesById = new Map(listComposerMatches().map((match) => [match.id, match]));
-  state.followedMatches.map(getMatch).filter(Boolean).forEach((match) => matchesById.set(match.id, match));
-  Object.entries(state.matchPostProgress).forEach(([matchId, progress]) => {
-    const match = getMatch(matchId) || progress.match;
-    if (match) matchesById.set(match.id, match);
-  });
-  state.matchPacks.forEach((pack) => {
-    const match = getMatch(pack.matchId) || pack.match;
-    if (match) matchesById.set(match.id, match);
-  });
-  const availableMatches = [...matchesById.values()];
-  const previousSelection = selectedPackMatchId || state.packMatchId || select.value;
-  select.innerHTML = `<option value="">Choisir un match</option>${availableMatches.map((match) => {
-    const date = window.TribuneSports.formatDate(match.date.slice(0, 10), { day: 'numeric', month: 'short' });
-    return `<option value="${escapeHtml(match.id)}">${escapeHtml(match.home)} – ${escapeHtml(match.away)} · ${escapeHtml(date)}</option>`;
-  }).join('')}`;
-  select.value = availableMatches.some((match) => match.id === previousSelection) ? previousSelection : '';
-  selectedPackMatchId = select.value;
-  const matchPacks = state.matchPacks.filter((pack) => pack.matchId === selectedPackMatchId);
-  const progressCount = state.matchPostProgress[selectedPackMatchId]?.count || 0;
-  const progressStep = matchPacks.length || (progressCount >= POSTS_PER_MATCH_PACK && getMatch(selectedPackMatchId)?.status !== 'finished')
-    ? POSTS_PER_MATCH_PACK
-    : progressCount % POSTS_PER_MATCH_PACK;
-  $('#pack-progress-fill').style.width = `${Math.min(100, progressStep / POSTS_PER_MATCH_PACK * 100)}%`;
-  $('#pack-progress-copy').textContent = matchPacks.length
-    ? `${matchPacks.length} pack${matchPacks.length > 1 ? 's' : ''} prêt${matchPacks.length > 1 ? 's' : ''}`
-    : progressCount >= POSTS_PER_MATCH_PACK
-      ? '3 / 3 · en attente de la fin du match'
-      : `${progressStep} / 3 · ${MIN_MATCH_POST_LENGTH} caractères minimum`;
-  $('#pack-count').textContent = `${state.matchPacks.length} disponible${state.matchPacks.length > 1 ? 's' : ''}`;
-  $('#open-pack').disabled = !matchPacks.length;
-  $('#open-pack').querySelector('span:first-child').textContent = matchPacks.length ? 'Ouvrir le pack de match' : 'Pack après le match';
-  if ($('#daily-pack-count')) $('#daily-pack-count').textContent = `${state.dailyPacks} disponible${state.dailyPacks > 1 ? 's' : ''}`;
-  if ($('#open-daily-pack')) $('#open-daily-pack').disabled = state.dailyPacks < 1;
+  const availableMatchPacks = state.matchPacks;
+  const nextPack = availableMatchPacks[0];
+  const nextMatch = nextPack && (getMatch(nextPack.matchId) || nextPack.match);
+  const matchLabel = nextMatch ? `${nextMatch.home} – ${nextMatch.away}` : '';
+  $('#open-pack').classList.toggle('hidden', !nextPack);
+  $('#open-pack').disabled = !nextPack;
+  $('#open-pack').querySelector('span:first-child').textContent = nextPack ? `Pack · ${matchLabel}` : 'Pack spécial du match';
+  $('#pack-count').textContent = availableMatchPacks.length > 1 ? `Ouvrir · ${availableMatchPacks.length} disponibles` : 'Ouvrir →';
+  renderDailyPackAvailability();
+  const europePackAction = $('#europe-pack-action');
+  if (europePackAction) {
+    europePackAction.disabled = !state.europePacks && state.points < EUROPE_PACK_COST;
+    europePackAction.innerHTML = state.europePacks
+      ? `Ouvrir le pack Europe <span>${state.europePacks} disponible${state.europePacks > 1 ? 's' : ''}</span>`
+      : `${EUROPE_PACK_COST} points fan`;
+  }
+  const bonusPackAction = $('#bonus-pack-action');
+  if (bonusPackAction) {
+    bonusPackAction.disabled = !state.bonusPacks && state.points < BONUS_PACK_COST;
+    bonusPackAction.innerHTML = state.bonusPacks
+      ? `Ouvrir le pack bonus <span>${state.bonusPacks} disponible${state.bonusPacks > 1 ? 's' : ''}</span>`
+      : `${BONUS_PACK_COST} points fan`;
+  }
+  renderNotifications();
+}
+
+function renderNotifications() {
+  const notifications = state.notifications || [];
+  const unreadCount = notifications.filter((notification) => !notification.read).length;
+  const notificationButton = $('.notification-button');
+  $('.notification-dot').classList.toggle('hidden', unreadCount === 0);
+  notificationButton.setAttribute('aria-label', unreadCount ? `Notifications · ${unreadCount} non lue${unreadCount > 1 ? 's' : ''}` : 'Notifications');
+  $('#notification-list').innerHTML = notifications.map((notification) => {
+    const pack = notification.type === 'match-pack-ready' && state.matchPacks.find((entry) => entry.id === notification.packId);
+    const match = pack && (getMatch(pack.matchId) || pack.match);
+    const title = match ? `Pack prêt · ${match.home} – ${match.away}` : notification.title;
+    const prefix = match ? `${match.home} – ${match.away} · ` : '';
+    const message = prefix && notification.message.startsWith(prefix) ? notification.message.slice(prefix.length) : notification.message;
+    return `<button class="notification-item ${notification.read ? '' : 'is-unread'}" type="button" data-notification-id="${escapeHtml(notification.id)}"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(message)}</span></button>`;
+  }).join('');
+  $('#notifications-empty').classList.toggle('hidden', notifications.length > 0);
+  $('#mark-notifications-read').disabled = unreadCount === 0;
 }
 
 function renderProfile() {
@@ -1329,6 +2065,7 @@ function renderAll() {
   renderCompetitionViews();
   renderMatches();
   renderTonight();
+  renderFinishedMatchResults();
   renderCards();
   renderPlayers();
   renderMatchPage();
@@ -1435,17 +2172,16 @@ function selectComposerMatch(matchId) {
 
 function updateComposerRequirements() {
   const text = $('#post-text').value.trim();
-  const remaining = Math.max(0, MIN_MATCH_POST_LENGTH - text.length);
   $('#char-count').textContent = `${text.length} / 280`;
   $('#publish-post').disabled = !text || !composeMatchId;
   const hint = $('#compose-pack-requirement');
   if (hint) {
-    hint.classList.toggle('is-ready', Boolean(composeMatchId && !remaining));
+    hint.classList.toggle('is-ready', Boolean(composeMatchId && text));
     hint.textContent = !composeMatchId
       ? 'Choisis un match pour progresser vers son pack.'
-      : remaining
-        ? `${remaining} caractères de plus pour compter vers le pack de ce match.`
-        : 'Cette publication comptera vers le pack de ce match.';
+      : text
+        ? 'Cette publication comptera vers le pack de ce match.'
+        : 'Écris une publication pour progresser vers le pack de ce match.';
   }
 }
 
@@ -1464,7 +2200,8 @@ async function loadComposerMatchesForDate(date, preferredMatchId = '') {
     }
     if (requestId !== composerDateRequestId) return;
     dateMatches = (dateMatches || []).filter((match) => match.date.slice(0, 10) === date);
-    if (unlockCompletedMatchPacks()) renderPackMatchOptions();
+    if (unlockCompletedMatchPacks()) renderPackAvailability();
+    loadPendingMatchPackAwards();
     matchSelect.innerHTML = `<option value="">${dateMatches.length ? 'Sélectionne un match…' : 'Aucun match à cette date'}</option>${dateMatches.map((match) => `<option value="${escapeHtml(match.id)}">${escapeHtml(match.home)} – ${escapeHtml(match.away)} · ${escapeHtml(match.competitionLabel || match.competition)}</option>`).join('')}`;
     matchSelect.disabled = !dateMatches.length;
     const selectedId = dateMatches.some((match) => match.id === preferredMatchId) ? preferredMatchId : '';
@@ -1525,7 +2262,6 @@ function publishPost() {
     showToast('Choisis un match pour lier ta publication.');
     return;
   }
-  const countsForPack = text.length >= MIN_MATCH_POST_LENGTH;
   const match = getMatch(matchId);
   const mentions = selectedMatchMentions.filter((mention) => text.includes(mention.handle));
   state.posts.unshift({ id: `post-${Date.now()}`, author: state.profileName, handle: '@alexmartin', initials: getUserInitials(), avatarClass: 'avatar-you', matchId, text, mentions, likes: 0, replies: 0, time: "à l'instant", createdAt: Date.now(), isMine: true });
@@ -1533,9 +2269,11 @@ function publishPost() {
   let progress = state.matchPostProgress[matchId];
   if (!progress) progress = state.matchPostProgress[matchId] = { count: 0 };
   if (match) progress.match = matchSnapshot(match);
-  if (countsForPack) progress.count += 1;
+  const previousMilestone = Math.floor(progress.count / POSTS_PER_MATCH_PACK);
+  const awardedPacksBefore = state.matchPackAwards[matchId] || 0;
+  progress.count += 1;
+  const reachedPackMilestone = Math.floor(progress.count / POSTS_PER_MATCH_PACK) > previousMilestone;
   const unlockedPacks = match ? unlockFinishedMatchPacks(match) : 0;
-  selectedPackMatchId = matchId;
   state.packMatchId = matchId;
   state.postsSincePack = progress.count % POSTS_PER_MATCH_PACK;
   const progressCount = progress.count;
@@ -1548,17 +2286,23 @@ function publishPost() {
   updateComposerRequirements();
   renderAll();
   openMatchPage(matchId);
-  const progressMessage = !countsForPack
-    ? `Texte publié, mais ${MIN_MATCH_POST_LENGTH} caractères minimum pour compter vers un pack.`
-    : unlockedPacks
-      ? 'Pack du match débloqué ! Ouvre-le après la fin de la rencontre.'
-      : progressCount >= POSTS_PER_MATCH_PACK
-        ? 'Publication ajoutée. Le pack sera disponible après la fin du match.'
-        : `${progressCount} / ${POSTS_PER_MATCH_PACK} publications valides sur ce match.`;
+  const newlyUnlocked = (state.matchPackAwards[matchId] || 0) > awardedPacksBefore;
+  const hasReadyMatchPack = Boolean(match && hasMatchAward(match) && state.matchPacks.some((pack) => pack.matchId === matchId));
+  const progressMessage = reachedPackMilestone && (unlockedPacks || newlyUnlocked)
+      ? 'Pack spécial débloqué après la désignation de l’Homme du match !'
+      : reachedPackMilestone
+        ? `Pack spécial de ${match?.home || 'ce match'} – ${match?.away || ''} en attente de la fin du match et de la désignation de l’Homme du match.`
+        : progressCount >= POSTS_PER_MATCH_PACK
+          ? hasReadyMatchPack
+            ? 'Un pack spécial est prêt à être ouvert.'
+            : progressCount % POSTS_PER_MATCH_PACK
+              ? `${progressCount % POSTS_PER_MATCH_PACK} / ${POSTS_PER_MATCH_PACK} nouvelles publications vers le prochain pack spécial.`
+              : 'Publication ajoutée. Le pack spécial attend la fin du match et la désignation de l’Homme du match.'
+          : `${progressCount} / ${POSTS_PER_MATCH_PACK} publications sur ce match.`;
   showToast(`Publication en ligne : +15 points fan. ${progressMessage}`);
 }
 
-function openPackModal(type = 'match') {
+function openPackModal(type = 'match', preferredPackId = '') {
   currentPackType = type;
   currentMatchPackId = '';
   currentPackMatch = null;
@@ -1567,23 +2311,32 @@ function openPackModal(type = 'match') {
     showToast('Ton pack quotidien a déjà été ouvert. Reviens demain.');
     return;
   }
+  if (type === 'europe' && state.europePacks < 1) {
+    showToast(`Il te faut ${EUROPE_PACK_COST} points fan pour ouvrir le pack Europe.`);
+    return;
+  }
+  if (type === 'bonus' && state.bonusPacks < 1) {
+    showToast(`Il te faut ${BONUS_PACK_COST} points fan pour ouvrir le pack bonus.`);
+    return;
+  }
   if (type === 'match') {
-    const pack = state.matchPacks.find((entry) => entry.matchId === selectedPackMatchId);
+    const pack = state.matchPacks.find((entry) => !preferredPackId || entry.id === preferredPackId);
     if (!pack) {
-      showToast('Publie 3 phrases valides sur ce match et attends sa fin pour débloquer le pack.');
+      showToast('Aucun pack spécial n’est prêt pour le moment.');
       return;
     }
     currentMatchPackId = pack.id;
-    currentPackMatch = getMatch(selectedPackMatchId) || pack.match;
+    currentPackMatch = getMatch(pack.matchId) || pack.match;
   }
   revealedCards = [];
   revealCount = 0;
   $('#revealed-cards').innerHTML = '';
-  $('#pack-modal .section-overline').textContent = type === 'daily' ? 'TRIBUNE · PACK DU JOUR' : 'TRIBUNE · PACK DE MATCH';
-  $('#pack-modal-title').textContent = type === 'daily' ? 'Cinq cartes à découvrir.' : 'Les joueurs de cette rencontre.';
-  $('#pack-modal-subtitle').textContent = type === 'daily'
-    ? 'Un tirage parmi plusieurs clubs et compétitions. · 0 / 5 cartes'
-    : `${currentPackMatch.home} – ${currentPackMatch.away} · ${currentPackMatch.competitionLabel || currentPackMatch.competition} · 0 / 5 cartes`;
+  $('#revealed-cards').classList.remove('is-complete');
+  $('#pack-modal .section-overline').textContent = { daily: 'TRIBUNE · PACK DU JOUR', europe: 'TRIBUNE · PACK EUROPE', bonus: 'TRIBUNE · PACK BONUS', match: 'TRIBUNE · PACK SPÉCIAL DU MATCH', test: 'TRIBUNE · TEST D’OUVERTURE' }[type];
+  $('#pack-modal-title').textContent = type === 'match' ? 'Les joueurs de cette rencontre.' : type === 'test' ? 'Aperçu de cinq cartes.' : 'Cinq cartes à découvrir.';
+  $('#pack-modal-subtitle').textContent = type === 'match'
+    ? `${currentPackMatch.home} – ${currentPackMatch.away} · ${currentPackMatch.competitionLabel || currentPackMatch.competition} · 0 / 5 cartes`
+    : `${type === 'test' ? 'Aucune carte ne sera ajoutée à ta collection' : type === 'europe' ? 'Coupes européennes uniquement' : 'Les cinq grands championnats européens'} · 0 / 5 cartes`;
   $('#reveal-pack').innerHTML = 'Révéler la première carte <span>→</span>';
   $('#reveal-pack').disabled = false;
   $('#pack-modal').classList.remove('hidden');
@@ -1592,9 +2345,27 @@ function openPackModal(type = 'match') {
 async function revealPack() {
   const revealButton = $('#reveal-pack');
   if (revealedCards.length && revealCount >= revealedCards.length) {
+    if (currentPackType === 'test') {
+      $('#pack-modal').classList.add('hidden');
+      revealedCards = [];
+      revealCount = 0;
+      showToast('Test terminé. Aucune carte n’a été ajoutée à ta collection.');
+      return;
+    }
     state.cards.push(...revealedCards);
     if (currentPackType === 'daily') state.dailyPacks = Math.max(0, state.dailyPacks - 1);
-    else state.matchPacks = state.matchPacks.filter((pack) => pack.id !== currentMatchPackId);
+    else if (currentPackType === 'europe') state.europePacks = Math.max(0, state.europePacks - 1);
+    else if (currentPackType === 'bonus') state.bonusPacks = Math.max(0, state.bonusPacks - 1);
+    else {
+      state.matchPacks = state.matchPacks.filter((pack) => pack.id !== currentMatchPackId);
+      const notification = state.notifications.find((item) => item.id === `match-pack-ready:${currentMatchPackId}`);
+      if (notification) {
+        notification.type = 'match-pack-opened';
+        notification.title = `Pack ouvert · ${currentPackMatch.home} – ${currentPackMatch.away}`;
+        notification.message = 'Cinq cartes ajoutées à ta collection.';
+        notification.read = true;
+      }
+    }
     saveState();
     $('#pack-modal').classList.add('hidden');
     revealedCards = [];
@@ -1607,7 +2378,9 @@ async function revealPack() {
     revealButton.disabled = true;
     revealButton.textContent = 'Préparation du paquet…';
     try {
-      if (currentPackType === 'daily') await loadDailyPackPlayerPool();
+      if (currentPackType === 'daily' || currentPackType === 'test') await loadDailyPackPlayerPool();
+      else if (currentPackType === 'bonus') await loadDailyPackPlayerPool();
+      else if (currentPackType === 'europe') await loadEuropePackPlayerPool();
       else await loadPackPlayerPool();
     } catch (error) {
       revealButton.disabled = false;
@@ -1618,7 +2391,7 @@ async function revealPack() {
     const shuffled = [...playerPool].sort(() => Math.random() - 0.5);
     const awardPlayer = currentPackAward && shuffled.find((player) => String(player.id) === String(currentPackAward.athleteId) || player.name === currentPackAward.name);
     let draw;
-    if (currentPackType === 'daily') {
+    if (currentPackType === 'daily' || currentPackType === 'europe' || currentPackType === 'bonus' || currentPackType === 'test') {
       const competitionPools = new Map();
       shuffled.forEach((player) => {
         const competitionId = player.competitionId || 'unknown';
@@ -1641,30 +2414,88 @@ async function revealPack() {
       competitionId: player.competitionId,
       competitionName: player.competitionName,
       rarity: player.rarity,
+      editionLabel: player.editionLabel,
       matchLabel: player.matchLabel,
       matchDate: player.matchDate,
+      matchId: player.matchId,
+      match: player.match,
       matchShort: player.isMvp ? 'MVP' : player.matchShort,
       opponent: player.opponent,
       awardSource: player.awardSource,
       instanceId: `${Date.now()}-${index}`
     }));
-    $('#pack-modal-title').textContent = currentPackType === 'daily' ? 'Le tirage commence.' : 'Le match a livré ses cartes.';
+    $('#pack-modal-title').textContent = currentPackType === 'match'
+      ? 'Le match a livré ses cartes.'
+      : currentPackType === 'test' ? 'Aperçu de cinq cartes.' : 'Le tirage commence.';
   }
   $('#revealed-cards').insertAdjacentHTML('beforeend', playerCardMarkup(revealedCards[revealCount], revealCount));
   revealCount += 1;
   const matchContext = currentPackType === 'daily'
     ? 'Pack quotidien'
-    : `${currentPackMatch.home} – ${currentPackMatch.away} · ${currentPackMatch.competitionLabel || currentPackMatch.competition}`;
+    : currentPackType === 'test'
+      ? 'Test d’ouverture'
+    : currentPackType === 'europe'
+      ? 'Pack Europe · Coupes européennes'
+      : currentPackType === 'bonus'
+        ? 'Pack bonus · cinq grands championnats'
+        : `${currentPackMatch.home} – ${currentPackMatch.away} · ${currentPackMatch.competitionLabel || currentPackMatch.competition}`;
   $('#pack-modal-subtitle').textContent = `${matchContext} · ${revealCount} / 5 cartes révélées`;
+  if (revealCount === revealedCards.length) {
+    const lastCard = $('#revealed-cards').lastElementChild;
+    revealButton.disabled = true;
+    revealButton.textContent = 'Réorganisation des cartes…';
+    await new Promise((resolve) => {
+      let timeoutId;
+      const finish = (event) => {
+        if (event && (event.target !== lastCard || event.animationName !== 'card-reveal')) return;
+        window.clearTimeout(timeoutId);
+        lastCard.removeEventListener('animationend', finish);
+        resolve();
+      };
+      lastCard.addEventListener('animationend', finish);
+      timeoutId = window.setTimeout(finish, 500);
+    });
+    $('#revealed-cards').classList.add('is-complete');
+    revealButton.disabled = false;
+  }
   revealButton.disabled = false;
   revealButton.innerHTML = revealCount < revealedCards.length
     ? `Révéler la carte ${revealCount + 1} <span>→</span>`
-    : 'Ajouter les cartes à ma collection <span>→</span>';
+    : currentPackType === 'test' ? 'Terminer le test <span>→</span>' : 'Ajouter les cartes à ma collection <span>→</span>';
+}
+
+function handleEuropePackAction() {
+  if (state.europePacks > 0) {
+    openPackModal('europe');
+    return;
+  }
+  if (state.points < EUROPE_PACK_COST) {
+    showToast(`Il te faut ${EUROPE_PACK_COST} points fan pour ouvrir le pack Europe.`);
+    return;
+  }
+  state.points -= EUROPE_PACK_COST;
+  state.europePacks += 1;
+  saveState();
+  renderAll();
+  showToast('Pack Europe ajouté à tes packs disponibles.');
+}
+
+function handleBonusPackAction() {
+  if (state.bonusPacks < 1) {
+    if (state.points < BONUS_PACK_COST) {
+      showToast(`Il te faut ${BONUS_PACK_COST} points fan pour ouvrir le pack bonus.`);
+      return;
+    }
+    state.points -= BONUS_PACK_COST;
+    state.bonusPacks += 1;
+    saveState();
+    renderAll();
+  }
+  openPackModal('bonus');
 }
 
 function handlePostAction(button) {
   const { action, postId } = button.dataset;
-  const postCard = button.closest('.post-card');
   const post = allPosts().find((item) => item.id === postId);
   if (!post) return;
   if (action === 'like') {
@@ -1675,24 +2506,10 @@ function handlePostAction(button) {
     renderMatchPosts();
   }
   if (action === 'reply') {
-    const oldForm = $('.reply-form', postCard);
-    if (oldForm) { oldForm.remove(); return; }
-    const form = document.createElement('form');
-    form.className = 'reply-form';
-    form.innerHTML = '<input maxlength="160" placeholder="Écrire une réponse…" aria-label="Votre réponse"><button type="submit">Répondre</button>';
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      const input = $('input', form);
-      if (!input.value.trim()) return;
-      post.replies += 1;
-      if (post.isMine) state.posts.find((item) => item.id === postId).replies = post.replies;
-      saveState();
-      renderPosts();
-      renderMatchPosts();
-      showToast('Réponse ajoutée à la discussion.');
-    });
-    postCard.append(form);
-    $('input', form).focus();
+    if (expandedPostReplies.has(postId)) expandedPostReplies.delete(postId);
+    else expandedPostReplies.add(postId);
+    renderPosts();
+    renderMatchPosts();
   }
   if (action === 'share') {
     const shareText = `${post.text} — Tribune`;
@@ -1726,7 +2543,6 @@ function toggleMatchFollow(matchId) {
   }
   const followedToday = getFollowedTodayMatches();
   followedMatchIndex = Math.max(0, followedToday.findIndex((item) => item.id === matchId));
-  selectedPackMatchId = state.packMatchId;
   saveState();
   renderMatches();
   renderScoreStrip();
@@ -1749,6 +2565,16 @@ function editProfile() {
 
 renderMatchOptions();
 renderAll();
+
+if (import.meta.env.DEV) $('#open-card-preview').classList.remove('hidden');
+$('#open-card-preview').addEventListener('click', () => {
+  renderCardPreview();
+  $('#card-preview-modal').classList.remove('hidden');
+});
+$('#close-card-preview').addEventListener('click', () => $('#card-preview-modal').classList.add('hidden'));
+$('#card-preview-modal').addEventListener('click', (event) => {
+  if (event.target.id === 'card-preview-modal') $('#card-preview-modal').classList.add('hidden');
+});
 
 $('#post-text').addEventListener('input', (event) => {
   updateComposerRequirements();
@@ -1778,9 +2604,67 @@ $$('[data-match-panel-tab]').forEach((button) => button.addEventListener('click'
   activeMatchPanel = button.dataset.matchPanelTab;
   renderMatchPanelTabs();
 }));
+$('#match-rating-choice').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-match-rating-value]');
+  if (!button) return;
+  const match = getMatch(activeMatchId);
+  const rating = Number(button.dataset.matchRatingValue);
+  if (!canRateMatch(match) || !Number.isInteger(rating) || rating < 1 || rating > 10) return;
+  state.matchRatings[match.id] ||= {};
+  state.matchRatings[match.id][state.ratingVoterId] = rating;
+  saveState();
+  renderMatchRating(match);
+  renderFinishedMatchResults();
+  showToast(`Votre note de ${rating}/10 a été enregistrée.`);
+});
 $('#open-pack').addEventListener('click', () => openPackModal('match'));
+$('#open-match-pack').addEventListener('click', () => {
+  let pack = state.matchPacks.find((entry) => entry.matchId === activeMatchId);
+  const notification = state.notifications.find((entry) => entry.type === 'match-pack-ready' && entry.matchId === activeMatchId);
+  if (!pack && notification) {
+    const match = getMatch(activeMatchId) || state.matchPostProgress[activeMatchId]?.match;
+    if (match) {
+      pack = { id: notification.packId, matchId: activeMatchId, match: matchSnapshot(match) };
+      state.matchPacks.push(pack);
+      saveState();
+    }
+  }
+  if (pack) openPackModal('match', pack.id);
+});
 $('#open-daily-pack').addEventListener('click', () => openPackModal('daily'));
+$('#open-pack-test').addEventListener('click', () => openPackModal('test'));
+$('#europe-pack-action').addEventListener('click', handleEuropePackAction);
+$('#bonus-pack-action').addEventListener('click', handleBonusPackAction);
 $('#reveal-pack').addEventListener('click', revealPack);
+document.addEventListener('pointermove', (event) => {
+  const card = event.target.closest('.player-card');
+  if (!card) return;
+  const bounds = card.getBoundingClientRect();
+  const horizontal = ((event.clientX - bounds.left) / bounds.width) * 100;
+  const vertical = ((event.clientY - bounds.top) / bounds.height) * 100;
+  card.style.setProperty('--foil-x', `${horizontal}%`);
+  card.style.setProperty('--foil-y', `${vertical}%`);
+  card.dataset.foilActive = 'true';
+});
+document.addEventListener('pointerout', (event) => {
+  const card = event.target.closest('.player-card');
+  if (card && !card.contains(event.relatedTarget)) card.removeAttribute('data-foil-active');
+});
+$('#revealed-cards').addEventListener('click', (event) => {
+  const card = event.target.closest('.player-card');
+  if (!card) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const copy = card.closest('.card-wrap')?.cloneNode(true) || card.cloneNode(true);
+  copy.querySelectorAll('[data-player-details]').forEach((element) => {
+    element.removeAttribute('data-player-details');
+    element.removeAttribute('role');
+    element.removeAttribute('tabindex');
+  });
+  $('#card-zoom-content').replaceChildren(copy);
+  $('#card-zoom-modal').classList.remove('hidden');
+  $('#close-card-zoom').focus();
+});
 $('#close-pack').addEventListener('click', () => $('#pack-modal').classList.add('hidden'));
 $('#pack-modal').addEventListener('click', (event) => {
   if (event.target.id === 'pack-modal') $('#pack-modal').classList.add('hidden');
@@ -1788,6 +2672,10 @@ $('#pack-modal').addEventListener('click', (event) => {
 $('#close-player').addEventListener('click', () => $('#player-modal').classList.add('hidden'));
 $('#player-modal').addEventListener('click', (event) => {
   if (event.target.id === 'player-modal') $('#player-modal').classList.add('hidden');
+});
+$('#close-card-zoom').addEventListener('click', () => $('#card-zoom-modal').classList.add('hidden'));
+$('#card-zoom-modal').addEventListener('click', (event) => {
+  if (event.target.id === 'card-zoom-modal') $('#card-zoom-modal').classList.add('hidden');
 });
 $('#edit-profile').addEventListener('click', editProfile);
 $('#global-search').addEventListener('input', () => { renderPosts(); renderMatches(); renderCards(); renderPlayers(); });
@@ -1798,7 +2686,41 @@ $('#sort-posts').addEventListener('click', () => {
   $('#sort-posts').innerHTML = showMostLiked ? 'Les plus aimés <span>⌄</span>' : 'Les plus récents <span>⌄</span>';
   renderPosts();
 });
-$('.notification-button').addEventListener('click', () => showToast('Aucune nouvelle notification pour le moment.'));
+$('.notification-button').addEventListener('click', () => {
+  const panel = $('#notifications-panel');
+  const isOpen = panel.classList.toggle('hidden') === false;
+  $('.notification-button').setAttribute('aria-expanded', String(isOpen));
+});
+$('#close-notifications').addEventListener('click', () => {
+  $('#notifications-panel').classList.add('hidden');
+  $('.notification-button').setAttribute('aria-expanded', 'false');
+});
+$('#mark-notifications-read').addEventListener('click', () => {
+  state.notifications.forEach((notification) => { notification.read = true; });
+  saveState();
+  renderNotifications();
+});
+$('#notification-list').addEventListener('click', (event) => {
+  const item = event.target.closest('[data-notification-id]');
+  if (!item) return;
+  const notification = state.notifications.find((entry) => entry.id === item.dataset.notificationId);
+  if (!notification) return;
+  notification.read = true;
+  saveState();
+  renderNotifications();
+  $('#notifications-panel').classList.add('hidden');
+  $('.notification-button').setAttribute('aria-expanded', 'false');
+  if (notification.type === 'match-pack-ready') {
+    const pack = state.matchPacks.find((entry) => entry.id === notification.packId);
+    if (pack) openPackModal('match', pack.id);
+    else {
+      setPage('cards');
+      showToast('Ce pack est déjà ouvert. Retrouve ses cartes dans ta collection.');
+    }
+  } else if (notification.matchId) {
+    setPage('cards');
+  }
+});
 $('#match-date').addEventListener('change', (event) => { if (event.target.value) loadMatchesForDate(event.target.value); });
 $$('[data-date-offset]').forEach((button) => button.addEventListener('click', () => {
   const date = new Date(`${activeDate}T12:00:00`);
@@ -1810,15 +2732,34 @@ $('#refresh-scores').addEventListener('click', () => loadMatchesForDate(activeDa
 $('#players-competition').innerHTML = window.TribuneSports.competitions.map((competition) => `<option value="${escapeHtml(competition.id)}">${escapeHtml(competition.name)}</option>`).join('');
 $('#players-competition').addEventListener('change', (event) => loadTeamsForCompetition(event.target.value));
 $('#players-team').addEventListener('change', () => loadRoster($('#players-competition').value));
-$('#pack-match').addEventListener('change', (event) => {
-  selectedPackMatchId = event.target.value;
-  state.packMatchId = selectedPackMatchId;
-  saveState();
-  renderCards();
-});
 $('#collection-club').addEventListener('change', (event) => {
   activeClubFilter = event.target.value;
   renderCards();
+});
+$('#collection-edition').addEventListener('change', (event) => {
+  activeCardEdition = event.target.value;
+  activeClubFilter = 'all';
+  renderCards();
+});
+$('#collection-sort').addEventListener('change', (event) => {
+  activeCardSort = event.target.value;
+  renderCards();
+});
+$('#clear-collection-filters').addEventListener('click', () => {
+  activeCardEdition = 'all';
+  activeClubFilter = 'all';
+  activeCardFilter = 'all';
+  $$('[data-card-filter]').forEach((button) => {
+    const selected = button.dataset.cardFilter === 'all';
+    button.classList.toggle('is-active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+  $('.collection-filter-menu').open = false;
+  renderCards();
+});
+document.addEventListener('click', (event) => {
+  const filterMenu = $('.collection-filter-menu');
+  if (filterMenu?.open && !filterMenu.contains(event.target)) filterMenu.open = false;
 });
 
 $$('[data-page]').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.page)));
@@ -1848,7 +2789,11 @@ $$('[data-feed-tab]').forEach((button) => button.addEventListener('click', () =>
 }));
 $$('[data-card-filter]').forEach((button) => button.addEventListener('click', () => {
   activeCardFilter = button.dataset.cardFilter;
-  $$('[data-card-filter]').forEach((filter) => filter.classList.toggle('is-active', filter === button));
+  $$('[data-card-filter]').forEach((filter) => {
+    const selected = filter === button;
+    filter.classList.toggle('is-active', selected);
+    filter.setAttribute('aria-pressed', String(selected));
+  });
   renderCards();
 }));
 $$('[data-match-feed-filter]').forEach((button) => button.addEventListener('click', () => {
@@ -1933,6 +2878,34 @@ document.addEventListener('click', (event) => {
   }
 });
 
+document.addEventListener('submit', (event) => {
+  const form = event.target.closest('.reply-form');
+  if (!form) return;
+  event.preventDefault();
+  const postId = form.dataset.replyPost;
+  const post = allPosts().find((item) => item.id === postId);
+  const text = $('input', form).value.trim();
+  if (!post || !text) return;
+  state.postReplies ||= {};
+  const replies = state.postReplies[postId] ||= Array.isArray(post.replyItems) ? [...post.replyItems] : [];
+  replies.push({
+    id: `reply-${Date.now()}`,
+    author: state.profileName,
+    handle: '@alexmartin',
+    initials: getUserInitials(),
+    avatarClass: 'avatar-you',
+    text,
+    time: 'à l’instant',
+    isMine: true
+  });
+  post.replies = (Number(post.replies) || 0) + 1;
+  expandedPostReplies.add(postId);
+  saveState();
+  renderPosts();
+  renderMatchPosts();
+  showToast('Réponse ajoutée à la discussion.');
+});
+
 const featuredBookmark = $('.bookmark-button');
 if (featuredBookmark && state.followedMatches.includes('pl-ars-liv')) {
   featuredBookmark.classList.add('is-following');
@@ -1944,6 +2917,8 @@ document.addEventListener('keydown', (event) => {
     $('#pack-modal').classList.add('hidden');
     $('#player-modal').classList.add('hidden');
     $('#compose-modal').classList.add('hidden');
+    $('#card-preview-modal').classList.add('hidden');
+    $('#card-zoom-modal').classList.add('hidden');
   }
   if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('[data-player-details]')) {
     event.preventDefault();
@@ -1952,6 +2927,8 @@ document.addEventListener('keydown', (event) => {
 });
 
 loadMatchesForDate(activeDate);
+renderDailyPackAvailability();
+window.setInterval(renderDailyPackAvailability, 1000);
 window.setInterval(() => {
   if (activeDate === window.TribuneSports.localDateString()) loadMatchesForDate(activeDate);
 }, 60000);

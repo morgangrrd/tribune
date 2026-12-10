@@ -52,7 +52,7 @@
         <div class="page-heading"><span class="eyebrow" id="page-eyebrow">LUNDI 7 DÉCEMBRE</span><h1 id="page-title">Le fil</h1></div>
         <div class="topbar-actions">
           <label class="search-box"><span>⌕</span><input id="global-search" type="search" placeholder="Chercher un match, un joueur…" aria-label="Rechercher"></label>
-          <button class="icon-button notification-button" aria-label="Notifications" title="Notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span class="notification-dot"></span></button>
+          <div class="notification-menu"><button class="icon-button notification-button" aria-label="Notifications" aria-expanded="false" aria-controls="notifications-panel" title="Notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span class="notification-dot hidden" aria-hidden="true"></span></button><section class="notifications-panel hidden" id="notifications-panel" aria-label="Notifications"><header class="notifications-panel-header"><strong>Notifications</strong><button class="notifications-mark-read" id="mark-notifications-read" type="button">Tout lire</button><button class="player-modal-close" id="close-notifications" type="button" aria-label="Fermer">×</button></header><div class="notification-list" id="notification-list" aria-live="polite"></div><p class="notifications-empty" id="notifications-empty">Aucune notification pour le moment.</p></section></div>
           <button class="compose-top" data-focus-composer><span>＋</span><span>Publier</span></button>
         </div>
       </header>
@@ -68,12 +68,12 @@
           <div class="feed-main">
             <div class="feed-tabs"><button class="feed-tab is-active" data-feed-tab="for-you">Pour toi</button><button class="feed-tab" data-feed-tab="following">Abonnements</button><span class="tab-rule"></span></div>
 
-            <article class="featured-match" id="featured-match"><div class="featured-photo"></div><div class="featured-content"><span class="featured-loading">Récupération du prochain match…</span></div></article>
-            <p class="demo-note" id="data-source-note"><span>i</span>Scores et calendriers réels fournis par ESPN.</p>
-
-            <div class="feed-heading"><div><span class="section-overline">LA TRIBUNE</span><h2>Ça parle foot <span class="feed-post-count"></span></h2></div><button class="sort-button" id="sort-posts">Les plus récents <span>⌄</span></button></div>
+            <div class="feed-heading"><div><span class="section-overline">LA CONVERSATION</span><h2>Le fil des supporters <span class="feed-post-count"></span></h2></div><button class="sort-button" id="sort-posts">Les plus récents <span>⌄</span></button></div>
+            <button class="feed-compose-prompt" type="button" data-focus-composer><span class="feed-compose-symbol" aria-hidden="true">＋</span><span class="feed-compose-placeholder">Qu’est-ce que tu penses du match ?</span><span class="feed-compose-publish">Publier</span></button>
             <div id="post-list" class="post-list" aria-live="polite"></div>
             <div class="empty-state hidden" id="feed-empty"><strong>Pas encore de conversation.</strong><span>Associe un match à ta première publication.</span></div>
+            <article class="featured-match" id="featured-match"><div class="featured-photo"></div><div class="featured-content"><span class="featured-loading">Récupération du prochain match…</span></div></article>
+            <p class="demo-note" id="data-source-note"><span>i</span>Scores et calendriers réels fournis par ESPN.</p>
           </div>
 
           <aside class="right-rail">
@@ -82,16 +82,9 @@
               <div class="rail-heading"><div><span class="section-overline">TES MATCHS SUIVIS</span><h2>Aujourd'hui <span class="tiny-star">✳</span></h2></div><button class="subtle-link" data-page="matches">Calendrier →</button></div>
               <div id="tonight-matches" class="tonight-list"></div>
             </section>
-            <section class="rail-section players-widget">
-              <div class="rail-heading"><div><span class="section-overline">LES EFFECTIFS</span><h2>Les joueurs</h2></div><button class="subtle-link" data-page="players">Explorer →</button></div>
-              <p class="players-widget-copy">Retrouve les joueurs par club, avec leurs postes et numéros de maillot.</p>
-              <button class="players-widget-action" data-page="players">Ouvrir le répertoire <span>↗</span></button>
-            </section>
-            <section class="rail-section fan-of-week">
-              <div class="fan-week-top"><span class="section-overline">DANS LA TRIBUNE</span><span class="week-badge">SEMAINE 12</span></div>
-              <div class="fan-week-person"><span class="avatar avatar-fan">JD</span><div><strong>Jules D.</strong><span>@julesdanslesgradins</span></div><span class="fan-rank">#1</span></div>
-              <p>« Le foot, c'est mieux quand on le regarde ensemble. »</p>
-              <div class="fan-week-stats"><span><strong>2 480</strong> pts fan</span><span><strong>18</strong> débats</span></div>
+            <section class="rail-section finished-results-widget">
+              <div class="rail-heading"><div><span class="section-overline">LE TABLEAU DU JOUR</span><h2>Matchs terminés</h2></div><button class="subtle-link" data-page="matches">Tous →</button></div>
+              <div class="finished-match-results" id="finished-match-results" aria-live="polite"></div>
             </section>
             <footer class="rail-footer"><span>À propos</span><span>Règles</span><span>Confidentialité</span><span>© TRIBUNE 2026</span></footer>
           </aside>
@@ -134,6 +127,17 @@
         <button class="match-back" id="match-back" type="button"><span>←</span> Retour au calendrier</button>
         <header class="match-detail-hero" id="match-detail-hero"></header>
         <div class="match-award-panel hidden" id="match-award-panel" aria-live="polite"></div>
+        <section class="match-rating-panel hidden" id="match-rating-panel" aria-label="Noter ce match">
+          <div class="match-rating-heading"><div><span class="section-overline">LA NOTE DES SUPPORTERS</span><h2>Que vaut ce match ?</h2></div><div class="match-rating-average"><strong id="match-rating-average">—</strong><span>/10</span><small id="match-rating-count">Aucun vote</small></div></div>
+          <div class="match-rating-choice" id="match-rating-choice" role="radiogroup" aria-label="Ta note de 1 à 10"></div>
+          <p id="match-rating-message">Une note est possible à partir de la 60e minute.</p>
+        </section>
+        <section class="match-pack-progress" aria-label="Progression vers le pack du match">
+          <div class="match-pack-progress-heading"><span>PACK DU MATCH</span><strong id="match-pack-progress-count">0 / 3</strong></div>
+          <div class="match-pack-progress-track" id="match-pack-progress-track" role="progressbar" aria-label="Publications valides pour débloquer le pack" aria-valuemin="0" aria-valuemax="3" aria-valuenow="0"><span id="match-pack-progress-bar"></span></div>
+          <p id="match-pack-progress-status">3 publications valides pour débloquer le pack</p>
+          <button class="match-pack-progress-button hidden" id="open-match-pack" type="button"><span>Ouvrir le pack</span><span aria-hidden="true">→</span></button>
+        </section>
         <nav class="match-data-tabs" role="tablist" aria-label="Données du match">
           <button class="is-active" data-match-panel-tab="discussion" role="tab" aria-selected="true">Discussion</button>
           <button data-match-panel-tab="lineups" role="tab" aria-selected="false">Compos</button>
@@ -161,10 +165,29 @@
       <section class="page-view" id="page-cards">
         <div class="page-intro cards-intro"><div><span class="section-overline">TON ALBUM PERSONNEL</span><h2>Collection de fans<span class="brand-period">.</span></h2><p>Chaque discussion te rapproche d'un nouveau pack.</p></div><div class="fan-points"><span class="points-icon">✳</span><span><strong id="points-total">0</strong><small>POINTS FAN</small></span></div></div>
         <section class="pack-banner">
-          <div class="pack-copy"><span class="section-overline">TES RÉCOMPENSES</span><h3>Un pack. Cinq joueurs.<br><em>Qui vas-tu tirer ?</em></h3><p>Un nouveau tirage chaque jour, et un pack de match après 3 publications valides.</p><div class="daily-pack-control"><span><strong>PACK QUOTIDIEN</strong><small id="daily-pack-count">0 disponible</small></span><button class="open-pack-button" id="open-daily-pack" disabled><span>Ouvrir le pack du jour</span><span aria-hidden="true">→</span></button></div><label class="pack-match-control"><span>CHOISIS UNE RENCONTRE</span><select id="pack-match"><option value="">Choisir un match</option></select></label><p class="rarity-key">Homme du match · Spéciale · Rare · Fan</p><div class="pack-progress-wrap"><div class="pack-progress-track"><span id="pack-progress-fill"></span></div><span id="pack-progress-copy">0 / 3 publications</span></div><button class="open-pack-button" id="open-pack" disabled><span>Pack de match</span><span class="pack-available" id="pack-count">0 disponible</span></button></div>
-          <div class="pack-visual" aria-hidden="true"><div class="pack-card pack-card-back"><span>TRIBUNE</span><b>✳</b><small>SAISON 26/27</small></div><div class="pack-card pack-card-front"><span>PACK<br>DE MATCH</span><b>90<small>'</small></b><small>5 CARTES · 1 MOMENT</small></div><span class="pack-spark spark-one">✳</span><span class="pack-spark spark-two">✦</span></div>
+          <div class="pack-copy"><span class="section-overline">TES RÉCOMPENSES</span><h3>Un pack. Cinq joueurs.<br><em>Qui vas-tu tirer ?</em></h3><p>3 publications valides sur un match : son pack spécial attend la fin et la désignation de l’Homme du match.</p><div class="daily-pack-control"><span><strong>PACK DU JOUR</strong><small id="daily-pack-count">0 disponible</small></span><button class="open-pack-button" id="open-daily-pack" disabled><span>Ouvrir le pack du jour</span><span aria-hidden="true">→</span></button></div><div class="daily-pack-control europe-pack-control"><span><strong>PACK EUROPE</strong><small>Coupes européennes · 150 points fan</small></span><button class="open-pack-button" id="europe-pack-action" disabled>Ouvrir · 150 points fan</button></div><div class="daily-pack-control bonus-pack-control"><span><strong>PACK BONUS</strong><small>5 grands championnats · 50 points fan</small></span><button class="open-pack-button" id="bonus-pack-action" disabled>Ouvrir · 50 points fan</button></div><button class="open-pack-button hidden" id="open-pack" disabled aria-live="polite"><span>Pack spécial du match</span><span class="pack-available" id="pack-count">Ouvrir →</span></button></div>
+          <div class="pack-visual" aria-hidden="true"><div class="pack-preview-stack" id="pack-preview-stack"></div><span class="pack-spark spark-one">✳</span><span class="pack-spark spark-two">✦</span></div>
         </section>
-        <div class="collection-heading"><div><span class="section-overline">TES JOUEURS</span><h2>Dans ton album <span class="collection-total"></span></h2></div><div class="collection-filters"><label class="collection-club-filter"><span>CLUB</span><select id="collection-club" aria-label="Filtrer l’album par club"><option value="all">Tous les clubs</option></select></label><button class="collection-filter is-active" data-card-filter="all">Toutes</button><button class="collection-filter" data-card-filter="rare">Rares</button></div></div>
+          <div class="collection-heading"><div><span class="section-overline">TES JOUEURS</span><h2>Dans ton album <span class="collection-total"></span></h2></div></div>
+        <div class="collection-toolbar" aria-label="Filtres et tri des cartes">
+          <div class="collection-filter-tools">
+            <details class="collection-filter-menu">
+              <summary><span>Filtres</span><span class="collection-filter-count" id="collection-filter-count">Aucun</span></summary>
+              <div class="collection-filter-panel">
+                <div class="collection-filter-fields">
+                  <label class="collection-club-filter"><span>COMPÉTITION</span><select id="collection-edition" aria-label="Filtrer l’album par compétition"><option value="all">Toutes les compétitions</option><option value="mvp">Homme du match</option><option value="uefa.champions">Ligue des champions</option><option value="uefa.europa">Ligue Europa</option><option value="uefa.europa.conf">Ligue Conférence</option><option value="eng.1">Premier League</option><option value="esp.1">La Liga</option><option value="ger.1">Bundesliga</option><option value="fra.1">Ligue 1</option><option value="ita.1">Serie A</option></select></label>
+                  <label class="collection-club-filter"><span>CLUB</span><select id="collection-club" aria-label="Filtrer par club" disabled><option value="all">Choisis une compétition</option></select></label>
+                </div>
+                <div class="collection-card-filters" role="group" aria-label="Filtrer par rareté"><button class="collection-filter is-active" type="button" data-card-filter="all" aria-pressed="true">Toutes</button><button class="collection-filter" type="button" data-card-filter="rare" aria-pressed="false">Rares</button></div>
+              </div>
+            </details>
+            <button class="collection-clear-filters hidden" id="clear-collection-filters" type="button" aria-label="Effacer tous les filtres" title="Effacer tous les filtres"><span aria-hidden="true">&times;</span></button>
+          </div>
+          <div class="collection-toolbar-actions">
+            <label class="collection-sort-control"><span>TRIER</span><select id="collection-sort" aria-label="Trier les cartes"><option value="rarity">Rareté</option><option value="club">Club</option><option value="league">Ligue</option></select></label>
+            <button class="collection-preview-button hidden" id="open-card-preview" type="button">Aperçu des éditions</button><button class="collection-preview-button" id="open-pack-test" type="button">Tester l’ouverture</button>
+          </div>
+        </div>
         <p class="collection-status" id="collection-status" aria-live="polite">Tes cartes obtenues et les éditions manquantes apparaîtront ici.</p>
         <div class="cards-grid" id="cards-grid"></div>
         <div class="empty-state hidden" id="cards-empty"><strong>La première page est vierge.</strong><span>Ouvre un pack pour découvrir tes cinq premières cartes.</span></div>
@@ -214,10 +237,16 @@
   </div>
 
   <div class="modal-backdrop hidden" id="pack-modal" role="dialog" aria-modal="true" aria-labelledby="pack-modal-title">
-    <div class="pack-modal-panel"><button class="modal-close" id="close-pack" aria-label="Fermer">×</button><span class="section-overline">TRIBUNE · PACK DE MATCH</span><h2 id="pack-modal-title">Cinq nouvelles<br>histoires à collectionner.</h2><p class="modal-subtitle" id="pack-modal-subtitle">Prêt à découvrir tes joueurs ?</p><div class="revealed-cards" id="revealed-cards"></div><button class="modal-primary" id="reveal-pack">Déchirer le pack <span>→</span></button></div>
+    <div class="pack-modal-panel"><button class="modal-close" id="close-pack" aria-label="Fermer">×</button><span class="section-overline">TRIBUNE · PACK SPÉCIAL DU MATCH</span><h2 id="pack-modal-title">Cinq nouvelles<br>histoires à collectionner.</h2><p class="modal-subtitle" id="pack-modal-subtitle">Prêt à découvrir tes joueurs ?</p><div class="revealed-cards" id="revealed-cards"></div><button class="modal-primary" id="reveal-pack">Déchirer le pack <span>→</span></button></div>
   </div>
   <div class="modal-backdrop hidden" id="player-modal" role="dialog" aria-modal="true" aria-labelledby="player-detail-title">
     <div class="player-modal-panel"><button class="player-modal-close" id="close-player" aria-label="Fermer">×</button><span class="section-overline">TRIBUNE · COLLECTION JOUEUR</span><div id="player-detail-content"></div></div>
+  </div>
+  <div class="modal-backdrop hidden" id="card-preview-modal" role="dialog" aria-modal="true" aria-labelledby="card-preview-title">
+    <div class="card-preview-panel"><button class="player-modal-close" id="close-card-preview" aria-label="Fermer">×</button><span class="section-overline">TRIBUNE · APERÇU DE TEST</span><h2 id="card-preview-title">Toutes les éditions</h2><p class="card-preview-note">Aperçu visuel uniquement. Ces cartes ne sont pas ajoutées à ta collection.</p><div class="card-preview-grid" id="card-preview-grid"></div></div>
+  </div>
+  <div class="modal-backdrop hidden" id="card-zoom-modal" role="dialog" aria-modal="true" aria-label="Carte agrandie">
+    <div class="card-zoom-panel"><button class="player-modal-close" id="close-card-zoom" aria-label="Fermer">×</button><div id="card-zoom-content"></div></div>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
